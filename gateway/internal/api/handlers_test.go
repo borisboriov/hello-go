@@ -15,20 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/borisboriov/hello-go/ledger"
-	"github.com/borisboriov/hello-go/ledger/testutil"
+	pb "github.com/borisboriov/hello-go/gateway/ledger/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
-
-func setupService(t *testing.T) (ledger.Service, func() error) {
-	t.Helper()
-	testutil.Database(t)
-	svc, closeFn, err := ledger.Open(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { closeFn() })
-	return svc, closeFn
-}
 
 func setupAPI(t *testing.T) http.Handler {
 	t.Helper()
@@ -275,8 +266,8 @@ func TestLedgerErrorResponses(t *testing.T) {
 		status  int
 		message string
 	}{
-		{"exceeded", ledger.ErrBudgetExceeded, 409, "budget exceeded"},
-		{"wrapped_exceeded", fmt.Errorf("wrapped: %w", ledger.ErrBudgetExceeded), 409, "budget exceeded"},
+		{"exceeded", status.Error(codes.FailedPrecondition, "budget exceeded"), 409, "budget exceeded"},
+		{"wrapped_exceeded", status.Error(codes.Aborted, "budget exceeded"), 409, "budget exceeded"},
 		{"unexpected", errors.New("private internal details"), 500, "internal server error"},
 		{"timeout", fmt.Errorf("query: %w", context.DeadlineExceeded), 504, "request timeout or canceled"},
 		{"canceled", context.Canceled, 504, "request timeout or canceled"},
@@ -306,11 +297,11 @@ func TestLogging(t *testing.T) {
 }
 
 // slowService отвечает на отчёт только после отмены ctx — как зависший SQL-запрос.
-type slowService struct{ ledger.Service }
+type slowService struct{ pb.LedgerServiceClient }
 
-func (slowService) GetReportSummary(ctx context.Context, _, _ string) (ledger.ReportSummary, error) {
+func (slowService) GetReportSummary(ctx context.Context, _ *pb.ReportSummaryRequest, _ ...grpc.CallOption) (*pb.ReportSummaryResponse, error) {
 	<-ctx.Done()
-	return ledger.ReportSummary{}, ctx.Err()
+	return nil, ctx.Err()
 }
 
 func TestTimeoutMiddlewareReturns504(t *testing.T) {

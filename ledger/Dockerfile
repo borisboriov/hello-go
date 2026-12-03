@@ -1,16 +1,11 @@
 FROM golang:1.26-alpine AS builder
-
-WORKDIR /src/ledger
+WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-
 COPY . .
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/ledger ./cmd/demo
+RUN CGO_ENABLED=0 go build -o /out/ledger ./cmd/server && CGO_ENABLED=0 go build -o /out/migrate ./cmd/migrate
 
-FROM alpine:3.23 AS runner
-
-WORKDIR /app
-COPY --from=builder /out/ledger ./ledger
-COPY --from=builder /src/ledger/budgets.json ./budgets.json
+FROM alpine:3.23
+COPY --from=builder /out/ /app/
 USER 65534:65534
-ENTRYPOINT ["./ledger"]
+ENTRYPOINT ["/app/ledger"]

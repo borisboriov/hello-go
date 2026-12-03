@@ -1,7 +1,7 @@
 # Ledger
 
 Бюджеты и расходы хранятся в PostgreSQL. Отчёты за период и список бюджетов
-кешируются в Redis на 30 секунд. Требуются Go 1.23+, Docker Compose и Goose.
+кешируются в Redis на 30 секунд. Требуются Go 1.26+, Docker Compose и Goose.
 
 ## Подготовка БД
 
@@ -43,16 +43,16 @@ goose -dir ./ledger/migrations postgres "$DATABASE_URL" up
 `sslmode=disable`. Redis: `REDIS_ADDR=localhost:6379`, `REDIS_DB=0`,
 `REDIS_PASSWORD` пустой. `REDIS_DB` должен быть неотрицательным целым числом.
 
-Ledger работает внутри Gateway. После миграций с теми же переменными:
+После миграций запустите отдельный gRPC-сервер с теми же переменными:
 
 ```sh
-cd gateway
-go run .
+cd ledger
+go run ./cmd/server
 ```
 
 При старте выполняется Ping PostgreSQL и Redis. Успешные подключения
 выводятся в лог вместе с прочитанными `REDIS_ADDR` и `REDIS_DB` (пароль не
-логируется); при ошибке приложение завершается до запуска HTTP.
+логируется); при ошибке приложение завершается до запуска gRPC.
 Пул PostgreSQL: 10 открытых соединений, 5 простаивающих, lifetime 30 минут.
 
 ## Хранение и отчёты
@@ -94,14 +94,14 @@ TTL — 30 секунд. После новых расходов отчёт мо�
 лимита при добавлении расхода читает бюджет напрямую из PostgreSQL
 (`SELECT ... FOR UPDATE`), а не из кеша. Список расходов не кешируется.
 
-Два вызова подряд: первый даёт `miss`, второй — `hit`. Реальный лог Gateway
+Два вызова подряд: первый даёт `miss`, второй — `hit`. Пример лога Ledger
 после `DEL` обоих ключей, двух `GET /api/budgets`, двух запросов отчёта,
 `POST /api/budgets` и ещё одного `GET /api/budgets`:
 
 ```text
 Ledger: connected to PostgreSQL (pool: open=10 idle=5)
 Ledger: connected to Redis (addr=localhost:6379 db=0)
-Gateway service started on 127.0.0.1:8099
+Ledger gRPC listening on [::]:50051
 budgets cache miss key=budgets:all
 budgets cache hit key=budgets:all
 report cache miss key=report:summary:2026-10-01:2026-10-31

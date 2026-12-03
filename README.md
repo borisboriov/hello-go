@@ -2,156 +2,85 @@
 
 Автор: Соскин Борис Яковлевич.
 
-Gateway — HTTP API для учёта расходов. Ledger работает внутри Gateway как
-библиотека. Он хранит бюджеты и расходы в PostgreSQL, проверяет лимиты
-и кеширует отчёты и список бюджетов в Redis на 30 секунд.
-
-- [Подготовка PostgreSQL, Redis и миграций](ledger/README.md)
-- [Запуск Gateway и проверка через cURL](gateway/README.md)
-- [ДЗ №10. Пакетный импорт транзакций](gateway/README.md#пакетный-импорт)
+Gateway принимает HTTP-запросы и передаёт их процессу Ledger по gRPC. Ledger хранит бюджеты и расходы в PostgreSQL и кеширует отчёты и список бюджетов в Redis на 30 секунд. Для пакетного импорта Gateway передаёт массив одним RPC; число воркеров, проверку лимитов и сбор сводки обрабатывает Ledger.
 
 ## Запуск в Docker Compose
 
-Нужны Docker с BuildKit, Docker Compose 2.17+ и Goose. [Установка Goose](ledger/README.md#подготовка-бд)
-
-Если ещё работает `hello-go-postgres-1` из прошлого задания, сначала
-остановите его. При том же имени Compose-проекта `db` подхватит старый том.
-
-Из корня проекта поднимаем базу, накатываем миграции и запускаем Gateway.
-Redis поднимется вместе с ним.
+Нужны Docker с Compose v2.20+ и Make. Команды выполняются из корня репозитория.
 
 ```sh
-docker compose up -d --wait db
-export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${POSTGRES_PORT:-5432}/cashapp?sslmode=disable"
-goose -dir ./ledger/migrations postgres "$DATABASE_URL" up
-docker compose up -d --build --wait gateway
-docker compose ps
-```
-
-В `docker compose ps` у Gateway должен быть статус `healthy`.
-
-В Compose заданы `POSTGRES_USER=postgres`, `POSTGRES_PASSWORD=postgres`
-и `POSTGRES_DB=cashapp`. У Gateway свой `DATABASE_URL` с адресом `db:5432`
-и `REDIS_ADDR=redis:6379`. Порты базы и Redis на хосте можно поменять через
-`POSTGRES_PORT` и `REDIS_PORT`. Gateway доступен на `localhost:8080`.
-
-### Проверка HTTP
-
-```sh
-docker compose exec gateway wget -qO- http://localhost:8080/ping
+cp .env.example .env
+make migrate-up
+make compose-up
 curl -fsS http://localhost:8080/ping
+curl -fsS http://localhost:8080/ready
+curl -fsS http://localhost:8080/api/transactions
 ```
 
-Обе команды вернут `{"message":"pong"}`. Создадим бюджет и добавим два расхода,
-один обычным запросом, другой через пакетный импорт.
+После подготовки `.env` достаточно одной команды `make compose-up`, в том числе с пустой базой. Compose дожидается PostgreSQL и успешного завершения одноразового контейнера Goose, затем запускает Ledger и Gateway. Отдельный `make migrate-up` удобен для пошаговой проверки и допускает повторный запуск. В логах Ledger виден порт gRPC, в логах Gateway — адрес проверенного соединения.
 
 ```sh
-curl -i http://localhost:8080/api/budgets \
-  -H 'Content-Type: application/json' -d '{"category":"docker-demo","limit":500}'
-curl -i http://localhost:8080/api/budgets
-
-curl -i http://localhost:8080/api/transactions \
-  -H 'Content-Type: application/json' \
-  -d '{"category":"docker-demo","amount":125,"date":"2026-11-26"}'
-curl -i http://localhost:8080/api/transactions/bulk \
-  -H 'Content-Type: application/json' \
-  -d '[{"category":"docker-demo","amount":75,"date":"2026-11-26"}]'
-curl -i http://localhost:8080/api/transactions
-curl -i 'http://localhost:8080/api/reports/summary?from=2026-11-26&to=2026-11-26'
+docker compose ps -a
+make logs
+make compose-down
 ```
 
-В отчёте для `docker-demo` должно быть 200 копеек. Если проверяете ещё раз,
-возьмите другую категорию и дату, чтобы старые расходы и кеш не мешали сверке.
+`make logs` показывает поток логов Gateway, Ledger и PostgreSQL. `make compose-down` сохраняет том базы. Для отката одной миграции в запущенной тестовой БД используйте `make migrate-down`: откат миграции расходов удаляет таблицу вместе с её данными.
 
-Стенд останавливается командой `docker compose down`. База остаётся в томе.
+## Настройки
 
-### Ручная сборка образов
+Compose читает `.env`; переменные оболочки имеют приоритет. Для запуска бинарей без Docker передайте значения в окружение процессов.
+
+| Переменные | Назначение и значения по умолчанию |
+| --- | --- |
+| `DB_USER`, `DB_PASS`, `DB_NAME` | Пользователь, пароль и база для инициализации PostgreSQL: `postgres`, `postgres`, `cashapp`. Шаблон DSN находится в `.env.example`. |
+| `DATABASE_URL` | DSN Ledger и Goose. В Compose хост `db:5432`, для бинаря на хосте — `localhost:5432`. Спецсимволы в пароле для DSN нужно URL-кодировать. |
+| `POSTGRES_PORT`, `REDIS_PORT` | Порты БД и кеша на loopback хоста, по умолчанию 5432 и 6379. |
+| `REDIS_ADDR`, `REDIS_DB` | В Compose `redis:6379`, база 0. При отдельном запуске Ledger подключается к `localhost:6379`; для внешнего Redis с паролем задайте `REDIS_PASSWORD`. |
+| `LEDGER_PORT`, `LEDGER_ADDR` | Ledger слушает на `:50051`. Gateway использует `ledger:50051` в Compose или `localhost:50051` при локальном запуске. gRPC-порт доступен внутри сети Compose. |
+| `GATEWAY_ADDR`, `GATEWAY_PORT` | Адрес HTTP при запуске бинаря (по умолчанию `:8080`). В Compose адрес формируется из `GATEWAY_PORT`. |
+| `HTTP_BIND`, `HTTP_PORT` | Адрес и порт публикации Gateway, по умолчанию `0.0.0.0:8080`. Для доступа только с этого компьютера задайте `HTTP_BIND=127.0.0.1`. |
+| `HTTP_READ_HEADER_TIMEOUT`, `HTTP_READ_TIMEOUT`, `HTTP_WRITE_TIMEOUT`, `HTTP_IDLE_TIMEOUT` | Время на чтение заголовков (5s), чтение запроса (10s), запись ответа (10s) и простой соединения (60s). |
+| `REQUEST_TIMEOUT`, `STARTUP_TIMEOUT` | Дедлайн HTTP-запроса, передаваемый в gRPC (2s), и ожидание доступности Ledger при старте Gateway (30s). |
+| `SHUTDOWN_TIMEOUT`, `STOP_GRACE_PERIOD` | Время на завершение активных запросов после SIGTERM (10s) и ожидание Docker перед принудительной остановкой (15s). |
+
+## HTTP и gRPC
+
+`GET /ping` проверяет HTTP-процесс. `GET /ready` вызывает Ledger и проверяет соединения с PostgreSQL и Redis. Готовый сервис отвечает 200, при недоступности зависимости — 503, при истечении общего дедлайна — 504.
+
+| HTTP | Метод LedgerService |
+| --- | --- |
+| POST /api/transactions | AddTransaction |
+| GET /api/transactions | ListTransactions |
+| POST /api/budgets | SetBudget |
+| GET /api/budgets | ListBudgets |
+| GET /api/reports/summary | GetReportSummary |
+| POST /api/transactions/bulk | ImportTransactions |
+
+Суммы передаются целыми копейками. Ошибки InvalidArgument дают HTTP 400, FailedPrecondition и Aborted при превышении бюджета — 409, DeadlineExceeded и Canceled — 504, остальные ошибки бизнес-маршрутов — 500. Частичный отказ элементов пакета возвращает 200 со сводкой.
+
+- [HTTP-контракты и примеры cURL](gateway/README.md)
+- [Хранение, миграции и кеш Ledger](ledger/README.md)
+- [Контракт Protobuf](proto/ledger/v1/ledger.proto)
+
+## Сборка, генерация и тесты
+
+Для локальной сборки и тестов нужен Go 1.26+. Сгенерированные файлы входят в репозиторий. После изменения контракта установите компилятор protoc и плагины, затем запустите генерацию в оба модуля:
 
 ```sh
-docker build --build-context ledger=./ledger -t hello-go-gateway:local ./gateway
-docker build -t hello-go-ledger:local ./ledger
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+make proto
+make build
+make test
 ```
 
-Контекст `ledger` нужен из-за `replace` в `gateway/go.mod`. В образ Ledger
-собирается демо из `cmd/demo`.
-
-Перед `docker run` примените миграции, как показано выше. Для обычного
-клона в каталоге `hello-go` команда выглядит так.
+Бинари находятся в `bin/ledger` и `bin/gateway`. Для проверки с БД и детектором гонок задайте параметры отдельной тестовой БД и Redis. Тесты создают собственные схемы и используют Redis DB 15. Без `TEST_DATABASE_URL` интеграционные тесты пропускаются.
 
 ```sh
-docker compose up -d --wait db redis
-docker compose stop gateway
-docker run --rm --network hello-go_default -p 8080:8080 \
-  -e 'DATABASE_URL=postgres://postgres:postgres@db:5432/cashapp?sslmode=disable' \
-  -e 'REDIS_ADDR=redis:6379' hello-go-gateway:local
-```
-
-Проверьте `/ping` из другого терминала. Чтобы остановить контейнер, нажмите Ctrl+C.
-
-## Структура
-
-```text
-ledger/
-  ledger.go                 интерфейс Service и публичные типы
-  app.go                    фабрика Open и закрытие ресурсов
-  internal/
-    domain/                 сущности, валидация, контракты репозиториев
-    service/                проверка бюджета, работа с расходами и отчётами
-    repository/pg/          SQL-запросы и SQL-транзакции
-    db/                     настройки подключения PostgreSQL
-    cache/                  подключение Redis, кеш отчётов и списка бюджетов
-  migrations/               миграции Goose, запускаются отдельно
-gateway/
-  main.go                   запуск и остановка сервера
-  internal/api/             DTO, обработчики и HTTP-ошибки
-```
-
-Домен не знает о SQL и HTTP. Сервис работает с доменными интерфейсами,
-репозитории реализуют их для PostgreSQL. Конкретные зависимости собираются
-в `ledger.Open(ctx)`: фабрика читает окружение, проверяет подключения через
-Ping с переданным контекстом и возвращает сервис, функцию закрытия и ошибку.
-Глобальных подключений в приложении нет.
-
-В Gateway сервис передаётся в конструктор обработчиков:
-
-```go
-service, closeFn, err := ledger.Open(ctx)
-if err != nil {
-    return err
-}
-defer closeFn()
-handler := api.NewHandler(service)
-```
-
-Gateway импортирует только публичный пакет Ledger. Обработчики вызывают
-`Service`, передают контекст запроса и преобразуют результат в прежние DTO.
-Валидация и правило лимита выполняются в сервисе. Для проверки и записи расхода
-он использует `TransactionRunner`: репозитории внутри callback работают
-в одной SQL-транзакции, а строка бюджета блокируется до её завершения.
-Так сохраняется защита от превышения лимита при параллельных запросах.
-
-## Проверка
-
-Без БД можно запустить те же команды `go test -race ./...` в `ledger` и `gateway`.
-Unit-тесты сервиса проверяют лимит, ошибки хранения и недоступный кеш без
-PostgreSQL и Redis. Валидация сущностей и HTTP-маршруты тоже проверяются отдельно.
-
-Для тестов с БД нужны работающие PostgreSQL и Redis:
-
-```sh
-export TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
-export TEST_REDIS_ADDR='localhost:6379'
-cd ledger
-go test -race ./...
-cd ../gateway
-go test -race ./...
-```
-
-Без `TEST_DATABASE_URL` тесты с БД пропускаются. Каждый такой тест создаёт
-отдельную схему PostgreSQL; для кеша используется Redis DB 15, а общий ключ
-`budgets:all` очищается до и после каждого теста.
-Проверка через настоящий HTTP-сервер и его перезапуск из корня проекта:
-
-```sh
+TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/cashapp?sslmode=disable' \
+TEST_REDIS_ADDR=127.0.0.1:6379 make test TEST_FLAGS='-race -count=1'
 python3 scripts/smoke.py
 ```
+
+Smoke-проверка использует работающий Compose-проект, записывает расходы в уникальную категорию и сверяет HTTP, строки PostgreSQL и ключи Redis. На отдельном проверочном стенде `python3 scripts/smoke.py --restart` также останавливает Ledger, проверяет ответы Gateway и восстановление доступа к данным.

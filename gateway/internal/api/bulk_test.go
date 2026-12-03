@@ -2,39 +2,40 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/borisboriov/hello-go/ledger"
+	pb "github.com/borisboriov/hello-go/gateway/ledger/v1"
+	"google.golang.org/grpc"
 )
 
 type bulkServiceStub struct {
-	ledger.Service
-	importTransactions func(context.Context, []ledger.Transaction, int) (ledger.BulkImportSummary, error)
+	pb.LedgerServiceClient
+	importTransactions func(context.Context, *pb.ImportRequest) (*pb.ImportResponse, error)
 }
 
-func (s bulkServiceStub) ImportTransactions(ctx context.Context, transactions []ledger.Transaction, workers int) (ledger.BulkImportSummary, error) {
-	return s.importTransactions(ctx, transactions, workers)
+func (s bulkServiceStub) ImportTransactions(ctx context.Context, r *pb.ImportRequest, _ ...grpc.CallOption) (*pb.ImportResponse, error) {
+	return s.importTransactions(ctx, r)
 }
 
 func TestBulkImportPartialSuccess(t *testing.T) {
-	input := []ledger.Transaction{
+	input := []*pb.Transaction{
 		{Amount: 150, Category: "food", Description: "lunch", Date: "2026-11-22"},
 		{Category: "food"},
 		{Amount: 1000, Category: "food"},
 		{Amount: 1, Category: "books"},
 	}
-	stub := bulkServiceStub{importTransactions: func(ctx context.Context, transactions []ledger.Transaction, workers int) (ledger.BulkImportSummary, error) {
+	stub := bulkServiceStub{importTransactions: func(ctx context.Context, r *pb.ImportRequest) (*pb.ImportResponse, error) {
+		transactions, workers := r.Transactions, r.Workers
 		if _, ok := ctx.Deadline(); !ok || workers != 2 || !reflect.DeepEqual(transactions, input) {
 			t.Fatalf("workers=%d, transactions=%+v, deadline set=%t", workers, transactions, ok)
 		}
-		return ledger.BulkImportSummary{Accepted: 1, Rejected: 3, Errors: []ledger.BulkImportError{
-			{Index: 1, Err: &ledger.ValidationError{Err: errors.New("transaction amount must be positive")}},
-			{Index: 2, Err: ledger.ErrBudgetExceeded},
-			{Index: 3, Err: errors.New("private storage details")},
+		return &pb.ImportResponse{Accepted: 1, Rejected: 3, Errors: []*pb.ImportError{
+			{Index: 1, Error: "transaction amount must be positive"},
+			{Index: 2, Error: "budget exceeded"},
+			{Index: 3, Error: "internal server error"},
 		}}, nil
 	}}
 	body := `[{"amount":150,"category":"food","description":"lunch","date":"2026-11-22"},` +
@@ -52,11 +53,12 @@ func TestBulkImportPartialSuccess(t *testing.T) {
 }
 
 func TestBulkImportEmptyBatch(t *testing.T) {
-	stub := bulkServiceStub{importTransactions: func(_ context.Context, transactions []ledger.Transaction, workers int) (ledger.BulkImportSummary, error) {
+	stub := bulkServiceStub{importTransactions: func(_ context.Context, r *pb.ImportRequest) (*pb.ImportResponse, error) {
+		transactions, workers := r.Transactions, r.Workers
 		if len(transactions) != 0 || workers != 0 {
 			t.Fatalf("expected empty input and default workers, got %+v, %d", transactions, workers)
 		}
-		return ledger.BulkImportSummary{}, nil
+		return &pb.ImportResponse{}, nil
 	}}
 	w := request(t, NewHandler(stub), "POST", "/api/transactions/bulk", `[]`, 200)
 	if got := decodeResponse[bulkImportResponse](t, w); got.Accepted != 0 || got.Rejected != 0 || got.Errors == nil || len(got.Errors) != 0 {
@@ -87,9 +89,9 @@ func TestBulkImportBadRequest(t *testing.T) {
 }
 
 func TestBulkImportTimeout(t *testing.T) {
-	stub := bulkServiceStub{importTransactions: func(ctx context.Context, _ []ledger.Transaction, _ int) (ledger.BulkImportSummary, error) {
+	stub := bulkServiceStub{importTransactions: func(ctx context.Context, _ *pb.ImportRequest) (*pb.ImportResponse, error) {
 		<-ctx.Done()
-		return ledger.BulkImportSummary{Accepted: 1}, ctx.Err()
+		return &pb.ImportResponse{Accepted: 1}, ctx.Err()
 	}}
 	server := NewHandlerWithTimeout(stub, 20*time.Millisecond)
 	w := request(t, server, "POST", "/api/transactions/bulk", `[{"amount":1,"category":"food"}]`, http.StatusGatewayTimeout)

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/borisboriov/hello-go/ledger"
+	pb "github.com/borisboriov/hello-go/gateway/ledger/v1"
 )
 
 type bulkImportResponse struct {
@@ -37,11 +37,11 @@ func (h *Handler) importTransactions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "request body must contain a JSON array")
 		return
 	}
-	transactions := make([]ledger.Transaction, len(input))
+	transactions := make([]*pb.Transaction, len(input))
 	for i, item := range input {
-		transactions[i] = item.toDomain()
+		transactions[i] = item.message()
 	}
-	summary, err := h.service.ImportTransactions(r.Context(), transactions, workers)
+	summary, err := h.service.ImportTransactions(r.Context(), &pb.ImportRequest{Transactions: transactions, Workers: int64(workers)})
 	if err != nil {
 		writeLedgerError(w, r, err)
 		return
@@ -52,8 +52,8 @@ func (h *Handler) importTransactions(w http.ResponseWriter, r *http.Request) {
 		Errors:   make([]bulkImportErrorResponse, 0, len(summary.Errors)),
 	}
 	for _, failure := range summary.Errors {
-		_, message := ledgerErrorResponse(r, failure.Err)
-		response.Errors = append(response.Errors, bulkImportErrorResponse{Index: failure.Index, Error: message})
+		message := failure.Error
+		response.Errors = append(response.Errors, bulkImportErrorResponse{Index: int(failure.Index), Error: message})
 	}
 	writeJSON(w, http.StatusOK, response)
 }

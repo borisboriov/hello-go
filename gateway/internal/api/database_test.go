@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/borisboriov/hello-go/ledger"
 	"github.com/borisboriov/hello-go/ledger/testutil"
 )
 
@@ -29,11 +28,11 @@ func TestReportEndpoint(t *testing.T) {
 	testutil.ReportKey(t, "2042-06-01", "2042-06-30")
 	request(t, handler, "POST", "/api/transactions", `{"amount":125,"category":"a","date":"2042-06-10"}`, 201)
 	path := "/api/reports/summary?from=2042-06-01&to=2042-06-30"
-	first := decodeResponse[ledger.ReportSummary](t, request(t, handler, "GET", path, "", 200))
+	first := decodeResponse[reportResponse](t, request(t, handler, "GET", path, "", 200))
 	if first.Total != 125 || len(first.Categories) != 1 || first.Categories[0].Category != "a" {
 		t.Fatalf("report: %+v", first)
 	}
-	second := decodeResponse[ledger.ReportSummary](t, request(t, handler, "GET", path, "", 200))
+	second := decodeResponse[reportResponse](t, request(t, handler, "GET", path, "", 200))
 	if second.Total != first.Total {
 		t.Fatalf("cache report: %+v", second)
 	}

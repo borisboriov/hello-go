@@ -1,36 +1,13 @@
 # Gateway
 
-HTTP API для Ledger. Бюджеты и расходы сохраняются в PostgreSQL,
-отчёты и список бюджетов кешируются в Redis на 30 секунд. Ledger подключён как библиотека
-и запускается в одном процессе с Gateway.
-
-## Запуск
-
-Порядок запуска в Docker есть в [корневом README](../README.md#запуск-в-docker-compose).
-
-Для `go run` сначала подготовьте PostgreSQL, Redis и Goose. [Инструкция Ledger](../ledger/README.md)
-
-Из корня проекта запустите миграции и Gateway.
+HTTP-шлюз передаёт запросы в отдельный Ledger по gRPC. Для запуска всего стенда см. [корневой README](../README.md#запуск-в-docker-compose). Для локального запуска Gateway при уже работающем локальном Ledger:
 
 ```sh
-export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
-export REDIS_ADDR='localhost:6379'
-export REDIS_DB=0
-export REDIS_PASSWORD=''
-goose -dir ./ledger/migrations postgres "$DATABASE_URL" up
 cd gateway
-go run .
+LEDGER_ADDR=localhost:50051 go run .
 ```
 
-Сервер слушает `:8080`; другой адрес задаётся через `GATEWAY_ADDR`.
-При ошибке подключения к PostgreSQL или Redis сервер не запускается.
-Для отката последней миграции из корня проекта:
-
-```sh
-goose -dir ./ledger/migrations postgres "$DATABASE_URL" down
-```
-
-Откат удаляет таблицу расходов. Перед следующим запуском примените `up`.
+HTTP-адрес берётся из `GATEWAY_ADDR` (по умолчанию `:8080`). Gateway проверяет готовность Ledger при старте и передаёт дедлайн каждого HTTP-запроса в gRPC.
 
 ## Эндпоинты
 
@@ -42,6 +19,7 @@ goose -dir ./ledger/migrations postgres "$DATABASE_URL" down
 | GET | `/api/transactions` | 200, массив расходов |
 | POST | `/api/transactions/bulk` | 200, сводка пакетного импорта |
 | GET | `/api/reports/summary?from=2026-10-01&to=2026-10-31` | 200, отчёт за период |
+| GET | `/ready` | готовность Gateway, Ledger и хранилищ |
 | GET | `/ping` | 200, `{"message":"pong"}` |
 
 Суммы — положительные целые числа в копейках. Дата расхода необязательна:
@@ -92,7 +70,7 @@ curl -i -X POST 'http://localhost:8080/api/transactions/bulk?workers=3' \
 
 При неверном JSON или значении `workers` Gateway отвечает `400 Bad Request`.
 При отмене Ledger прекращает выдачу работ, дожидается воркеров и возвращает
-в Gateway частичную сводку и ошибку контекста. HTTP-ответ содержит `504` и
+ошибку контекста по gRPC. HTTP-ответ содержит `504` и
 `{"error":"request timeout or canceled"}`. Уже сохранённые расходы остаются в базе.
 
 ## Отчёт по категориям
@@ -212,20 +190,5 @@ docker compose exec redis redis-cli -n 0 TTL budgets:all
 
 Команды тестов — в [корневом README](../README.md). Из корня также можно
 запустить `python3 scripts/smoke.py`: он проверяет HTTP, строки PostgreSQL,
-кеш Redis и перезапуск с настройками Compose по умолчанию. Скрипт оставляет
+кеш Redis. Опция `--restart` дополнительно проверяет перезапуск Ledger. Скрипт оставляет
 в БД проверочные записи в уникальной категории и выводит её имя.
-
-## Подключение Ledger
-
-В `main` фабрика `ledger.Open(ctx)` возвращает интерфейс `ledger.Service`,
-`closeFn` и ошибку. После успешного старта вызывается `defer closeFn()`,
-сервис передаётся в `api.NewHandler(service)`. При ошибке инициализации
-Gateway пишет её в лог и завершает работу.
-
-HTTP-слой знает только интерфейс сервиса и DTO. Настройки БД, подключения,
-репозитории и проверка лимитов находятся в Ledger.
-
-Таймаут охватывает чтение тела запроса и запись кэша. Отмена контекста
-прерывает сетевое чтение; JSON-ответ буферизуется до завершения обработчика,
-поэтому после дедлайна успешный статус заменяется на 504. Потоковая выдача
-ответов этим middleware не поддерживается.

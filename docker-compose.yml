@@ -1,10 +1,13 @@
+x-ledger-image: &ledger-image
+  build: ./ledger
+
 services:
   db:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: cashapp
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASS:-postgres}
+      POSTGRES_DB: ${DB_NAME:-cashapp}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -23,26 +26,56 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-  gateway:
-    build:
-      context: ./gateway
-      dockerfile: Dockerfile
-      additional_contexts:
-        ledger: ./ledger
-    ports:
-      - "8080:8080"
+  migrate:
+    <<: *ledger-image
+    entrypoint: ["/app/migrate"]
+    command: ["up"]
     environment:
-      DATABASE_URL: "postgres://postgres:postgres@db:5432/cashapp?sslmode=disable"
-      REDIS_ADDR: "redis:6379"
+      DATABASE_URL: ${DATABASE_URL:-postgres://postgres:postgres@db:5432/cashapp?sslmode=disable}
     depends_on:
       db:
         condition: service_healthy
+  ledger:
+    <<: *ledger-image
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://postgres:postgres@db:5432/cashapp?sslmode=disable}
+      REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
+      REDIS_DB: ${REDIS_DB:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      LEDGER_PORT: ${LEDGER_PORT:-50051}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+    stop_grace_period: ${STOP_GRACE_PERIOD:-15s}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
+  gateway:
+    build: ./gateway
+    environment:
+      GATEWAY_ADDR: ":${GATEWAY_PORT:-8080}"
+      LEDGER_ADDR: ${LEDGER_ADDR:-ledger:50051}
+      HTTP_READ_HEADER_TIMEOUT: ${HTTP_READ_HEADER_TIMEOUT:-5s}
+      HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-10s}
+      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-10s}
+      HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-60s}
+      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-2s}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+      STARTUP_TIMEOUT: ${STARTUP_TIMEOUT:-30s}
+    ports:
+      - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-8080}:${GATEWAY_PORT:-8080}"
+    stop_grace_period: ${STOP_GRACE_PERIOD:-15s}
+    depends_on:
+      db:
+        condition: service_healthy
+      ledger:
+        condition: service_started
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/ping"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:${GATEWAY_PORT:-8080}/ready"]
       interval: 2s
       timeout: 3s
-      retries: 15
+      retries: 30
 volumes:
   postgres_data:

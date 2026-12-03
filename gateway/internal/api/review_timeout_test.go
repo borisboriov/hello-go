@@ -4,7 +4,8 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"github.com/borisboriov/hello-go/ledger"
+	pb "github.com/borisboriov/hello-go/gateway/ledger/v1"
+	"google.golang.org/grpc"
 	"io"
 	"net"
 	"net/http"
@@ -14,13 +15,14 @@ import (
 	"time"
 )
 
-type lateSuccessService struct{ ledger.Service }
+type lateSuccessService struct{ pb.LedgerServiceClient }
 
-func (lateSuccessService) GetReportSummary(ctx context.Context, from, to string) (ledger.ReportSummary, error) {
+func (lateSuccessService) GetReportSummary(ctx context.Context, r *pb.ReportSummaryRequest, _ ...grpc.CallOption) (*pb.ReportSummaryResponse, error) {
 	<-ctx.Done()
 	// Service logs a cache write error but returns its already computed result.
-	return ledger.ReportSummary{From: from, To: to, Total: 123}, nil
+	return &pb.ReportSummaryResponse{From: r.From, To: r.To, Total: 123}, nil
 }
+
 func TestReviewDeadlineSuccessReturns504(t *testing.T) {
 	h := NewHandlerWithTimeout(lateSuccessService{}, 20*time.Millisecond)
 	w := httptest.NewRecorder()

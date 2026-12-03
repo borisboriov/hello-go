@@ -1,6 +1,6 @@
 package api
 
-import "github.com/borisboriov/hello-go/ledger"
+import pb "github.com/borisboriov/hello-go/gateway/ledger/v1"
 
 type CreateTransactionRequest struct {
 	Amount      int    `json:"amount"`
@@ -27,24 +27,22 @@ type BudgetResponse struct {
 	Limit    int    `json:"limit"`
 }
 
-func (r CreateTransactionRequest) toDomain() ledger.Transaction {
-	return ledger.Transaction{
-		Amount: r.Amount, Category: r.Category,
-		Description: r.Description, Date: r.Date,
-	}
+func (r CreateTransactionRequest) message() *pb.Transaction {
+	return &pb.Transaction{Amount: int64(r.Amount), Category: r.Category, Description: r.Description, Date: r.Date}
 }
 
-func transactionResponse(tx ledger.Transaction) TransactionResponse {
-	return TransactionResponse{
-		ID: tx.ID, Amount: tx.Amount, Category: tx.Category,
-		Description: tx.Description, Date: tx.Date,
-	}
+func transactionResponse(t *pb.Transaction) TransactionResponse {
+	return TransactionResponse{ID: int(t.Id), Amount: int(t.Amount), Category: t.Category, Description: t.Description, Date: t.Date}
 }
 
-func (r CreateBudgetRequest) toDomain() ledger.Budget {
-	return ledger.Budget{Category: r.Category, Limit: r.Limit}
+type reportResponse struct {
+	From       string          `json:"from"`
+	To         string          `json:"to"`
+	Total      int64           `json:"total"`
+	Categories []categoryTotal `json:"categories"`
 }
 
-func budgetResponse(b ledger.Budget) BudgetResponse {
-	return BudgetResponse{Category: b.Category, Limit: b.Limit}
+type categoryTotal struct {
+	Category string `json:"category"`
+	Amount   int64  `json:"amount"`
 }
