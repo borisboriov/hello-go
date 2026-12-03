@@ -1,194 +1,198 @@
 # Gateway
 
-HTTP-шлюз передаёт запросы в отдельный Ledger по gRPC. Для запуска всего стенда см. [корневой README](../README.md#запуск-в-docker-compose). Для локального запуска Gateway при уже работающем локальном Ledger:
+HTTP-шлюз проверяет JWT и передаёт запросы в Ledger и Auth по gRPC. Для запуска
+всего стенда см. [корневой README](../README.md#запуск-с-чистого-клона). Локально,
+при уже работающих Ledger и Auth:
 
 ```sh
 cd gateway
-LEDGER_ADDR=localhost:50051 go run .
+JWT_SECRET="$(openssl rand -hex 32)" LEDGER_ADDR=localhost:50051 AUTH_ADDR=localhost:50052 go run .
 ```
 
-HTTP-адрес берётся из `GATEWAY_ADDR` (по умолчанию `:8080`). Gateway проверяет готовность Ledger при старте и передаёт дедлайн каждого HTTP-запроса в gRPC.
+`JWT_SECRET` должен совпадать с ключом Auth и быть не короче 32 байт, иначе
+Gateway не запускается. HTTP-адрес берётся из `GATEWAY_ADDR` (по умолчанию
+`:8080`). При старте Gateway проверяет готовность Ledger и Auth и передаёт
+дедлайн каждого HTTP-запроса в gRPC. Полное описание API —
+[openapi.yaml](docs/openapi.yaml), на работающем сервере — `GET /openapi.yaml`
+и Swagger UI на `GET /docs`.
 
 ## Эндпоинты
 
-| Метод | Путь | Ответ |
-| --- | --- | --- |
-| POST | `/api/budgets` | 201, создать или обновить бюджет |
-| GET | `/api/budgets` | 200, массив бюджетов |
-| POST | `/api/transactions` | 201, расход с назначенным ID |
-| GET | `/api/transactions` | 200, массив расходов |
-| POST | `/api/transactions/bulk` | 200, сводка пакетного импорта |
-| GET | `/api/reports/summary?from=2026-10-01&to=2026-10-31` | 200, отчёт за период |
-| GET | `/ready` | готовность Gateway, Ledger и хранилищ |
-| GET | `/ping` | 200, `{"message":"pong"}` |
+| Метод | Путь | Токен | Ответ |
+| --- | --- | --- | --- |
+| POST | `/api/auth/register` | нет | 201 `{"id","email"}`; 400, 409 — email занят |
+| POST | `/api/auth/login` | нет | 200 `{"access_token","token_type","expires_in","expires_at"}`; 401 |
+| POST | `/api/budgets` | да | 201, создать или обновить лимит категории |
+| GET | `/api/budgets` | да | 200, массив бюджетов пользователя |
+| POST | `/api/transactions` | да | 201, расход с назначенным ID; 409 — превышен лимит |
+| GET | `/api/transactions` | да | 200, массив расходов пользователя |
+| POST | `/api/transactions/bulk?workers=2` | да | 200, сводка пакетного импорта JSON |
+| POST | `/api/transactions/import.csv?workers=2` | да | 200, сводка импорта CSV; 400 — заголовок или синтаксис |
+| GET | `/api/transactions/export.csv?from=…&to=…` | да | 200, `text/csv` |
+| GET | `/api/reports/summary?from=…&to=…` | да | 200, отчёт с процентами лимитов |
+| GET | `/ready` | нет | 200 или 503: Ledger, Auth, PostgreSQL, Redis |
+| GET | `/ping` | нет | 200, `{"message":"pong"}` |
+| GET | `/openapi.yaml`, `/docs` | нет | описание API и Swagger UI |
 
 Суммы — положительные целые числа в копейках. Дата расхода необязательна:
-по умолчанию используется сегодня в UTC. Формат даты — `YYYY-MM-DD`.
-Пустые списки возвращаются как `[]`.
+по умолчанию сегодня в UTC, формат `YYYY-MM-DD`. Пустые списки — `[]`.
+Ошибки — `{"error":"описание"}`: 400 — неверные данные, 401 — нет или неверный
+токен, 409 — превышен лимит или email занят, 404 — неизвестный путь, 405 —
+неподдерживаемый метод, 500 — внутренняя ошибка, 504 — таймаут или отмена.
 
-Ошибки возвращаются в формате `{"error":"описание"}`: 400 — неверные данные,
-409 — превышен бюджет, 500 — ошибка БД, 404 — неизвестный путь,
-405 — неподдерживаемый метод. JSON-контракты бюджетов и транзакций сохранены.
-Маршрут отчёта сохранён из задания 7.
+## JWT
 
-## Пакетный импорт
+Middleware `RequireAuth` закрывает все пути `/api/`, кроме регистрации и входа.
+Новый маршрут под `/api/` защищён по умолчанию. Токен принимается только в
+заголовке `Authorization: Bearer <token>` и проверяется локально, без вызова Auth:
 
-`POST /api/transactions/bulk` принимает JSON-массив в том же формате, что и
-одиночный `POST /api/transactions`. `?workers=4` задаёт размер пула Ledger.
-Значение по умолчанию — 4. Число одновременно работающих воркеров ограничено
-32 и размером массива. Для `workers` принимается положительное целое число.
+- алгоритм только HS256 (`none`, HS512, RS256 и другие отклоняются);
+- подпись ключом `JWT_SECRET`;
+- издатель `iss=cashapp-auth`;
+- обязательный `exp` в будущем;
+- `sub` — положительный идентификатор пользователя.
 
-Каждая транзакция проверяется и сохраняется отдельно с учётом лимита бюджета.
-Завершившийся импорт возвращает `200 OK` со счётчиками `accepted` и `rejected`
-и массивом `errors`. Индексы ошибок соответствуют позициям во входном массиве,
-начиная с нуля. Пустой массив даёт нулевые счётчики и `errors: []`.
+| Ситуация | Ответ 401 |
+| --- | --- |
+| нет заголовка или схема не Bearer | `{"error":"missing bearer token"}` |
+| неверная подпись, алгоритм, издатель, нет `exp` | `{"error":"invalid token"}` |
+| срок действия истёк | `{"error":"token expired"}` |
 
-Пример для новой категории `bulk-demo-food`.
-
-```sh
-curl -i -X POST http://localhost:8080/api/budgets \
-  -H 'Content-Type: application/json' \
-  -d '{"category":"bulk-demo-food","limit":500}'
-
-curl -i -X POST 'http://localhost:8080/api/transactions/bulk?workers=3' \
-  -H 'Content-Type: application/json' \
-  -d '[{"amount":450,"category":"bulk-demo-food","description":"ланч"},
-       {"amount":0,"category":"bulk-demo-food"},
-       {"amount":600,"category":"bulk-demo-food"}]'
-```
-
-```json
-{
-  "accepted": 1,
-  "rejected": 2,
-  "errors": [
-    {"index": 1, "error": "transaction amount must be positive"},
-    {"index": 2, "error": "budget exceeded"}
-  ]
-}
-```
-
-При неверном JSON или значении `workers` Gateway отвечает `400 Bad Request`.
-При отмене Ledger прекращает выдачу работ, дожидается воркеров и возвращает
-ошибку контекста по gRPC. HTTP-ответ содержит `504` и
-`{"error":"request timeout or canceled"}`. Уже сохранённые расходы остаются в базе.
-
-## Отчёт по категориям
-
-`GET /api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` возвращает суммы расходов
-по категориям за период включительно. Суммы указаны в копейках, как во всём API.
-
-Ledger получает список категорий запросом `SELECT DISTINCT category` за период.
-Затем для каждой категории запускается отдельная горутина с `SUM(amount)`.
-Завершение координирует `sync.WaitGroup`. Каждая горутина пишет только в свою
-ячейку среза, а итог собирается после `wg.Wait()`, поэтому гонок нет.
-Пока идёт расчёт, фоновая горутина с `time.Ticker` раз в 400 мс пишет в лог
-`report: calculating...`. После расчёта или по `ctx.Done()` тикер останавливается.
-Все SQL-запросы выполняются через `QueryContext`/`QueryRowContext` с `ctx` запроса.
-
-Пример:
-
-```bash
-curl -i 'http://localhost:8080/api/reports/summary?from=2026-10-01&to=2026-10-31'
-```
-
-```http
-HTTP/1.1 200 OK
-Content-Type: application/json; charset=utf-8
-
-{"from":"2026-10-01","to":"2026-10-31","total":252356,
- "categories":[{"category":"еда","amount":123456},
-               {"category":"кафе","amount":50000},
-               {"category":"транспорт","amount":78900}]}
-```
-
-Ошибки:
-
-| Код | Когда | Тело |
-|-----|-------|------|
-| 400 | нет `from`/`to`, неверный формат даты или `from > to` | `{"error":"from and to must be YYYY-MM-DD with from <= to"}` |
-| 504 | истёк таймаут запроса или клиент отменил запрос | `{"error":"request timeout or canceled"}` |
-| 500 | ошибка БД | `{"error":"internal server error"}` |
-
-## Таймауты запросов
-
-Middleware `Timeout` применяется ко всем ручкам. Для каждого запроса он создаёт
-`context.WithTimeout` и передаёт контекст дальше через `r.WithContext(ctx)`.
-
-- Значение по умолчанию: **2 секунды** (константа `DefaultRequestTimeout` в `internal/api/middleware.go`).
-- Значение меняется переменной окружения `REQUEST_TIMEOUT` в формате `time.ParseDuration`:
-  `REQUEST_TIMEOUT=500ms`, `REQUEST_TIMEOUT=5s`. При некорректном значении используется 2s.
-- При превышении таймаута или отмене запроса API возвращает **504 Gateway Timeout**
-  и `{"error":"request timeout or canceled"}`.
-
-Проверка таймаута без зависимости от скорости SQL и попадания в кеш:
-
-```bash
-# Из каталога gateway: тесты используют задержанные зависимости и настоящий HTTP.
-go test -race ./internal/api -run 'TestTimeoutMiddlewareReturns504|TestReviewDeadlineSuccessReturns504|TestSlowBodyDeadline|TestBodyKeepAlive' -v
-```
-
-При ручной проверке `REQUEST_TIMEOUT=1ms go run .` ответ 504 не гарантирован:
-быстрый запрос может успеть завершиться. Для проверки SQL-отмены используйте
-отдельную тестовую БД и удерживайте блокировку таблицы expenses в транзакции,
-пока выполняется запрос отчёта с незакешированным диапазоном. В логах будут
-остановка heartbeat и ошибка запроса; точные сообщения зависят от стадии отмены.
-
-Отчёт кешируется на 30 секунд. Для пересчёта выберите новый диапазон или удалите
-только нужный ключ: `redis-cli -n 0 DEL report:summary:2026-10-01:2026-10-31`
-(адрес и номер Redis DB должны соответствовать настройкам приложения).
+Идентификатор из `sub` передаётся в Ledger метаданными gRPC `x-user-id`.
+Заголовки клиента его не подменяют; Ledger без владельца отвечает
+Unauthenticated, а Gateway — 401.
 
 ## Проверка через cURL
 
-Для повторной проверки используйте новую категорию:
-
 ```sh
-# 201; повторный запрос обновляет бюджет этой категории.
-curl -i -X POST http://localhost:8080/api/budgets \
-  -H 'Content-Type: application/json' \
-  -d '{"category":"hw7-food","limit":500}'
+BASE=http://localhost:8080
+curl -s -X POST $BASE/api/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"student@example.com","password":"demo-password-1"}'
+TOKEN=$(curl -s -X POST $BASE/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"student@example.com","password":"demo-password-1"}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+AUTH="Authorization: Bearer $TOKEN"
 
-# 201; в expenses будет amount=4.50.
-curl -i -X POST http://localhost:8080/api/transactions \
-  -H 'Content-Type: application/json' \
-  -d '{"amount":450,"category":"hw7-food","description":"ланч","date":"2026-10-27"}'
+# 201; повторный запрос той же категории обновляет лимит (одна строка в БД).
+curl -i -X POST $BASE/api/budgets -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"category":"food-demo","limit":10000}'
 
-# 409: сумма расходов превысила бы 500. Запись не добавляется.
-curl -i -X POST http://localhost:8080/api/transactions \
-  -H 'Content-Type: application/json' \
-  -d '{"amount":100,"category":"hw7-food","date":"2026-10-27"}'
+# 201; в expenses будет amount=30.00.
+curl -i -X POST $BASE/api/transactions -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"amount":3000,"category":"food-demo","description":"обед","date":"2026-12-01"}'
 
-curl -i http://localhost:8080/api/transactions
+# 409: 3000 + 8000 > 10000. Запись не добавляется.
+curl -i -X POST $BASE/api/transactions -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"amount":8000,"category":"food-demo","date":"2026-12-01"}'
 
-# Два списка подряд: budgets cache miss, затем budgets cache hit.
-curl -i http://localhost:8080/api/budgets
-curl -i http://localhost:8080/api/budgets
+# 400: неверные данные.
+curl -i -X POST $BASE/api/transactions -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"amount":0,"category":"food-demo"}'
 
-# Два отчёта подряд: report cache miss, затем report cache hit.
-curl -i 'http://localhost:8080/api/reports/summary?from=2026-10-01&to=2026-10-31'
-curl -i 'http://localhost:8080/api/reports/summary?from=2026-10-01&to=2026-10-31'
+curl -s $BASE/api/transactions -H "$AUTH"
+curl -s $BASE/api/budgets -H "$AUTH"
+
+# 3000 и 30 % от лимита.
+curl -s "$BASE/api/reports/summary?from=2026-12-01&to=2026-12-31" -H "$AUTH"
+
+# 401 без токена.
+curl -i $BASE/api/transactions
 ```
 
-В логах Ledger видны `cache miss` и `cache hit` (пример — в
-[README Ledger](../ledger/README.md#кеш-redis)). Если ключ уже есть, для
-проверки miss дождитесь истечения TTL 30 секунд или удалите его через
-`redis-cli DEL`. Любой `POST /api/budgets` удаляет `budgets:all`, поэтому
-следующий `GET /api/budgets` снова даёт `cache miss` и сразу показывает
-новый лимит. Ответы с кешем и без него одинаковы.
-
-Из корня проекта можно посмотреть строки и TTL напрямую:
+Строки в PostgreSQL и сохранность после перезапуска (из корня проекта):
 
 ```sh
 docker compose exec db psql -U postgres -d cashapp -c \
-  "SELECT * FROM budgets WHERE category='hw7-food'; SELECT * FROM expenses WHERE category='hw7-food';"
-docker compose exec redis redis-cli -n 0 TTL report:summary:2026-10-01:2026-10-31
-docker compose exec redis redis-cli -n 0 TTL budgets:all
+  "SELECT * FROM budgets WHERE category='food-demo'; SELECT * FROM expenses WHERE category='food-demo';"
+docker compose restart ledger gateway
+curl -s $BASE/api/transactions -H "$AUTH"
 ```
 
-Остановите сервер через Ctrl+C, запустите снова и повторите GET списков.
-Бюджет и расходы должны сохраниться.
+## Отчёт по категориям
 
-Команды тестов — в [корневом README](../README.md). Из корня также можно
-запустить `python3 scripts/smoke.py`: он проверяет HTTP, строки PostgreSQL,
-кеш Redis. Опция `--restart` дополнительно проверяет перезапуск Ledger. Скрипт оставляет
-в БД проверочные записи в уникальной категории и выводит её имя.
+`GET /api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` возвращает расходы
+пользователя по категориям за период включительно, в порядке имён категорий.
+
+```json
+{"from":"2026-12-01","to":"2026-12-31","total":4500,
+ "categories":[{"category":"food-demo","amount":3000,"limit":10000,"limit_percent":30},
+               {"category":"taxi","amount":1500,"limit":null,"limit_percent":null}]}
+```
+
+`limit` — текущий лимит категории в копейках, `limit_percent` — сумма за
+период / лимит × 100, округлённая до сотых (half-up, расчёт в целых числах).
+Без лимита оба поля `null`. `total` — сумма всех категорий в копейках.
+400 — нет `from`/`to`, неверный формат или `from > to`.
+
+Ledger считает суммы категорий в отдельных горутинах (`sync.WaitGroup`),
+параллельно читает лимиты, пишет heartbeat `report: calculating...` раз в
+400 мс и прекращает SQL по `ctx.Done()`. Результат кешируется в Redis на
+30 секунд (см. [README Ledger](../ledger/README.md#кеш-redis)).
+
+## Пакетный импорт JSON
+
+`POST /api/transactions/bulk` принимает JSON-массив в формате одиночного
+`POST /api/transactions`. `?workers=N` задаёт размер пула Ledger (по умолчанию 4,
+не больше 32 и размера массива). Каждая транзакция проверяется и сохраняется
+отдельно с учётом лимита. Ответ 200 содержит `accepted`, `rejected` и `errors`
+с индексами входного массива начиная с нуля.
+
+```sh
+curl -s -X POST "$BASE/api/transactions/bulk?workers=2" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '[{"amount":450,"category":"bulk-demo","description":"ланч"},
+       {"amount":0,"category":"bulk-demo"},
+       {"amount":600,"category":"food-demo"}]'
+```
+
+При неверном JSON или `workers` — 400. При отмене Ledger перестаёт выдавать
+работу, дожидается воркеров и возвращает ошибку контекста; HTTP-ответ — 504,
+уже сохранённые расходы остаются в базе. Пул проверяется тестами под `-race`.
+
+## Импорт и экспорт CSV
+
+Формат один для обоих направлений: UTF-8 (BOM допускается), разделитель —
+запятая, первая строка — заголовок `amount,category,description,date`,
+`amount` — целые копейки, `date` — `YYYY-MM-DD` (пустая — сегодня по UTC).
+Поля с запятыми, кавычками и переводами строк заключаются в двойные кавычки,
+кавычка внутри поля удваивается (RFC 4180). Gateway передаёт файл в Ledger
+как есть; Ledger разбирает его стандартным `encoding/csv` и сохраняет записи
+той же логикой, что и JSON bulk (лимиты, транзакции, пул воркеров).
+
+```sh
+cat > demo.csv <<'CSV'
+amount,category,description,date
+3000,csv-food,"обед, кафе ""Ромашка""",2026-12-01
+abc,csv-food,ошибка суммы,2026-12-01
+150,csv-taxi,"две
+строки",2026-12-02
+CSV
+curl -s -X POST "$BASE/api/transactions/import.csv?workers=2" -H "$AUTH" \
+  -H 'Content-Type: text/csv' --data-binary @demo.csv
+# {"accepted":2,"rejected":1,"errors":[{"row":2,"line":3,"error":"amount must be an integer number of kopecks"}]}
+
+curl -s "$BASE/api/transactions/export.csv?from=2026-12-01&to=2026-12-31" -H "$AUTH" -o export.csv
+```
+
+- Файл разбирается целиком до записи. Неверный заголовок или нарушенные
+  кавычки — 400 и ни одной сохранённой строки.
+- Ошибки отдельных записей не останавливают импорт: сводка 200 содержит `row`
+  (номер записи данных с единицы) и `line` (строка файла, где запись
+  начинается; многострочное поле занимает несколько строк) и причину: неверная
+  сумма или дата, неверное число полей, `budget exceeded`.
+- Тело запроса ограничено 1 MiB.
+- Экспорт без параметров выгружает все расходы пользователя, иначе нужны оба
+  параметра `from` и `to`. Строки идут по возрастанию даты и id. Ответ
+  `text/csv; charset=utf-8` с `Content-Disposition: attachment`.
+
+## Таймауты запросов
+
+Middleware `Timeout` создаёт `context.WithTimeout` для каждого запроса
+(`REQUEST_TIMEOUT`, по умолчанию 2s) и передаёт дедлайн в gRPC. При превышении
+или отмене — 504 и `{"error":"request timeout or canceled"}`. Ответы
+буферизуются, поэтому запрос с истёкшим дедлайном не может вернуть успех.
+
+```sh
+go test -race ./internal/api -run 'TestTimeoutMiddlewareReturns504|TestReviewDeadlineSuccessReturns504|TestSlowBodyDeadline|TestBodyKeepAlive' -v
+```
+
+Команды тестов и smoke-проверки — в [корневом README](../README.md#сборка-генерация-и-тесты).
