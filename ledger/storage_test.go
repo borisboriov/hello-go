@@ -16,8 +16,8 @@ import (
 )
 
 func TestConcurrentBudgetLimit(t *testing.T) {
-	svc := resetLedger(t)
-	if err := svc.SetBudget(context.Background(), Budget{Category: "parallel", Limit: 10}); err != nil {
+	svc, owner := resetLedger(t)
+	if err := svc.SetBudget(context.Background(), owner, Budget{Category: "parallel", Limit: 10}); err != nil {
 		t.Fatal(err)
 	}
 	var accepted, rejected atomic.Int32
@@ -26,7 +26,7 @@ func TestConcurrentBudgetLimit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			err := svc.AddTransaction(context.Background(), Transaction{Category: "parallel", Amount: 1})
+			err := svc.AddTransaction(context.Background(), owner, Transaction{Category: "parallel", Amount: 1})
 			if err == nil {
 				accepted.Add(1)
 			} else if errors.Is(err, ErrBudgetExceeded) {
@@ -37,19 +37,20 @@ func TestConcurrentBudgetLimit(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if accepted.Load() != 10 || rejected.Load() != 10 || len(mustTransactions(t, svc)) != 10 {
+	if accepted.Load() != 10 || rejected.Load() != 10 || len(mustTransactions(t, svc, owner)) != 10 {
 		t.Fatalf("accepted=%d rejected=%d", accepted.Load(), rejected.Load())
 	}
 }
 
 func TestPersistenceAndOrdering(t *testing.T) {
 	testutil.Database(t)
+	owner := testutil.Owner(t)
 	svc, closeFn, err := Open(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeFn() })
-	if err := svc.SetBudget(context.Background(), Budget{Category: "travel", Limit: 12345}); err != nil {
+	if err := svc.SetBudget(context.Background(), owner, Budget{Category: "travel", Limit: 12345}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tx := range []Transaction{
@@ -57,11 +58,11 @@ func TestPersistenceAndOrdering(t *testing.T) {
 		{Amount: 202, Category: "travel", Date: "2026-10-01"},
 		{Amount: 303, Category: "travel", Date: "2026-10-02"},
 	} {
-		if err := svc.AddTransaction(context.Background(), tx); err != nil {
+		if err := svc.AddTransaction(context.Background(), owner, tx); err != nil {
 			t.Fatal(err)
 		}
 	}
-	before := mustTransactions(t, svc)
+	before := mustTransactions(t, svc, owner)
 	if before[0].ID != 3 || before[1].ID != 1 || before[2].ID != 2 {
 		t.Fatalf("order: %+v", before)
 	}
@@ -72,16 +73,16 @@ func TestPersistenceAndOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustTransactions(t, svc); !reflect.DeepEqual(got, before) {
+	if got := mustTransactions(t, svc, owner); !reflect.DeepEqual(got, before) {
 		t.Fatalf("lost transactions: %+v", got)
 	}
-	if got := mustBudgets(t, svc); len(got) != 1 || got[0].Limit != 12345 {
+	if got := mustBudgets(t, svc, owner); len(got) != 1 || got[0].Limit != 12345 {
 		t.Fatalf("lost budgets: %+v", got)
 	}
 }
 
 func TestReportCache(t *testing.T) {
-	svc := resetLedger(t)
+	svc, owner := resetLedger(t)
 	ctx := context.Background()
 	reportCache, err := cache.Open(ctx)
 	if err != nil {
@@ -89,17 +90,17 @@ func TestReportCache(t *testing.T) {
 	}
 	t.Cleanup(func() { reportCache.Close() })
 	from, to := "2041-01-01", "2041-01-31"
-	key := testutil.ReportKey(t, from, to)
+	key := testutil.ReportKey(t, owner, from, to)
 	for _, tx := range []Transaction{
 		{Amount: 101, Category: "a", Date: from},
 		{Amount: 202, Category: "b", Date: to},
 		{Amount: 999, Category: "a", Date: "2041-02-01"},
 	} {
-		if err := svc.AddTransaction(context.Background(), tx); err != nil {
+		if err := svc.AddTransaction(context.Background(), owner, tx); err != nil {
 			t.Fatal(err)
 		}
 	}
-	first, err := svc.GetReportSummary(ctx, from, to)
+	first, err := svc.GetReportSummary(ctx, owner, from, to)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,10 +112,10 @@ func TestReportCache(t *testing.T) {
 	if err != nil || ttl <= 0 || ttl > 30*time.Second {
 		t.Fatalf("ttl=%s err=%v", ttl, err)
 	}
-	if err := svc.AddTransaction(context.Background(), Transaction{Amount: 1, Category: "a", Date: to}); err != nil {
+	if err := svc.AddTransaction(context.Background(), owner, Transaction{Amount: 1, Category: "a", Date: to}); err != nil {
 		t.Fatal(err)
 	}
-	hit, err := svc.GetReportSummary(ctx, from, to)
+	hit, err := svc.GetReportSummary(ctx, owner, from, to)
 	if err != nil || !reflect.DeepEqual(hit, first) {
 		t.Fatalf("expected cached snapshot, got %+v, %v", hit, err)
 	}
@@ -123,28 +124,28 @@ func TestReportCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	fresh, err := svc.GetReportSummary(ctx, from, to)
+	fresh, err := svc.GetReportSummary(ctx, owner, from, to)
 	if err != nil || fresh.Total != 304 {
 		t.Fatalf("after expiration: %+v, %v", fresh, err)
 	}
 	if err := reportCache.Set(ctx, key, "{broken", cache.ReportTTL).Err(); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err = svc.GetReportSummary(ctx, from, to)
+	fresh, err = svc.GetReportSummary(ctx, owner, from, to)
 	if err != nil || fresh.Total != 304 {
 		t.Fatalf("corrupt cache fallback: %+v, %v", fresh, err)
 	}
 }
 
 func TestBudgetsCache(t *testing.T) {
-	svc := resetLedger(t)
+	svc, owner := resetLedger(t)
 	ctx := context.Background()
 	client, err := cache.Open(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.Close() })
-	key := testutil.BudgetsKey
+	key := testutil.BudgetsKey(owner)
 	exists := func() bool {
 		n, err := client.Exists(ctx, key).Result()
 		if err != nil {
@@ -152,14 +153,14 @@ func TestBudgetsCache(t *testing.T) {
 		}
 		return n == 1
 	}
-	if err := svc.SetBudget(ctx, Budget{Category: "b", Limit: 200}); err != nil {
+	if err := svc.SetBudget(ctx, owner, Budget{Category: "b", Limit: 200}); err != nil {
 		t.Fatal(err)
 	}
 	if exists() {
-		t.Fatal("SetBudget must leave no stale budgets:all")
+		t.Fatal("SetBudget must leave no stale owner budgets key")
 	}
 	// Первый вызов — промах: список читается из БД и сохраняется с TTL.
-	first, err := svc.ListBudgets(ctx)
+	first, err := svc.ListBudgets(ctx, owner)
 	if err != nil || !reflect.DeepEqual(first, []Budget{{Category: "b", Limit: 200}}) {
 		t.Fatalf("budgets=%+v, %v", first, err)
 	}
@@ -171,18 +172,18 @@ func TestBudgetsCache(t *testing.T) {
 	if err := client.Set(ctx, key, `[{"category":"cached","limit":1}]`, cache.BudgetsTTL).Err(); err != nil {
 		t.Fatal(err)
 	}
-	hit, err := svc.ListBudgets(ctx)
+	hit, err := svc.ListBudgets(ctx, owner)
 	if err != nil || !reflect.DeepEqual(hit, []Budget{{Category: "cached", Limit: 1}}) {
 		t.Fatalf("expected cached value, got %+v, %v", hit, err)
 	}
 	// Запись бюджета удаляет ключ, следующий список снова приходит из БД.
-	if err := svc.SetBudget(ctx, Budget{Category: "a", Limit: 100}); err != nil {
+	if err := svc.SetBudget(ctx, owner, Budget{Category: "a", Limit: 100}); err != nil {
 		t.Fatal(err)
 	}
 	if exists() {
-		t.Fatal("SetBudget must delete budgets:all")
+		t.Fatal("SetBudget must delete the owner budgets key")
 	}
-	fresh, err := svc.ListBudgets(ctx)
+	fresh, err := svc.ListBudgets(ctx, owner)
 	if err != nil || !reflect.DeepEqual(fresh, []Budget{{Category: "a", Limit: 100}, {Category: "b", Limit: 200}}) {
 		t.Fatalf("after SetBudget: %+v, %v", fresh, err)
 	}
@@ -191,7 +192,7 @@ func TestBudgetsCache(t *testing.T) {
 		if err := client.Set(ctx, key, broken, cache.BudgetsTTL).Err(); err != nil {
 			t.Fatal(err)
 		}
-		got, err := svc.ListBudgets(ctx)
+		got, err := svc.ListBudgets(ctx, owner)
 		if err != nil || !reflect.DeepEqual(got, fresh) {
 			t.Fatalf("fallback for %q: %+v, %v", broken, got, err)
 		}
@@ -201,7 +202,7 @@ func TestBudgetsCache(t *testing.T) {
 func TestInvalidReportDates(t *testing.T) {
 	svc := service.New(domain.Repositories{}, nil, nil, nil, nil)
 	for _, dates := range [][2]string{{"", ""}, {"2026-02-30", "2026-03-01"}, {"2026-02-02", "2026-02-01"}} {
-		if _, err := svc.GetReportSummary(context.Background(), dates[0], dates[1]); !errors.Is(err, ErrInvalidReportDates) {
+		if _, err := svc.GetReportSummary(context.Background(), 1, dates[0], dates[1]); !errors.Is(err, ErrInvalidReportDates) {
 			t.Fatalf("dates=%v: %v", dates, err)
 		}
 	}

@@ -5,6 +5,8 @@ option go_package = "github.com/borisboriov/hello-go/ledger/ledger/v1;ledgerv1";
 import "google/protobuf/empty.proto";
 
 // Monetary amounts are integer kopecks, dates are YYYY-MM-DD.
+// Every financial RPC requires the owner id in the "x-user-id" metadata entry.
+// Gateway sets it from the verified JWT subject; Ready does not need it.
 message Transaction {
   int64 id = 1;
   int64 amount = 2;
@@ -27,6 +29,10 @@ message ReportSummaryRequest {
 message CategoryTotal {
   string category = 1;
   int64 amount = 2;
+  // Current category limit; absent when the category has no budget.
+  optional int64 limit = 3;
+  // amount / limit * 100 rounded to hundredths; absent without a budget.
+  optional double limit_percent = 4;
 }
 message ReportSummaryResponse {
   string from = 1;
@@ -47,6 +53,29 @@ message ImportResponse {
   int64 rejected = 2;
   repeated ImportError errors = 3;
 }
+// CSV uses UTF-8, comma separator and the header amount,category,description,date.
+message ImportCSVRequest {
+  bytes data = 1;
+  int64 workers = 2;
+}
+message CSVImportError {
+  // Data record number starting at 1 (the header is not counted).
+  int64 row = 1;
+  // File line where the record starts.
+  int64 line = 2;
+  string error = 3;
+}
+message ImportCSVResponse {
+  int64 accepted = 1;
+  int64 rejected = 2;
+  repeated CSVImportError errors = 3;
+}
+// Empty from and to export all transactions; otherwise both are required.
+message ExportCSVRequest {
+  string from = 1;
+  string to = 2;
+}
+message ExportCSVResponse { bytes data = 1; }
 service LedgerService {
   rpc AddTransaction(CreateTransactionRequest) returns (Transaction);
   rpc ListTransactions(google.protobuf.Empty) returns (ListTransactionsResponse);
@@ -54,5 +83,7 @@ service LedgerService {
   rpc ListBudgets(google.protobuf.Empty) returns (ListBudgetsResponse);
   rpc GetReportSummary(ReportSummaryRequest) returns (ReportSummaryResponse);
   rpc ImportTransactions(ImportRequest) returns (ImportResponse);
+  rpc ImportTransactionsCSV(ImportCSVRequest) returns (ImportCSVResponse);
+  rpc ExportTransactionsCSV(ExportCSVRequest) returns (ExportCSVResponse);
   rpc Ready(google.protobuf.Empty) returns (google.protobuf.Empty);
 }

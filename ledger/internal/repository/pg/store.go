@@ -21,19 +21,20 @@ func New(db *sql.DB) *Store { return &Store{db: db} }
 var _ domain.BudgetRepository = (*Store)(nil)
 var _ domain.ExpenseRepository = (*Store)(nil)
 var _ domain.ReportRepository = (*Store)(nil)
+var _ domain.ExportRepository = (*Store)(nil)
 
-func (s *Store) SetBudget(ctx context.Context, b domain.Budget) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO budgets(category, limit_amount) VALUES($1,$2)
- ON CONFLICT(category) DO UPDATE SET limit_amount=EXCLUDED.limit_amount`, b.Category, money(b.Limit))
+func (s *Store) SetBudget(ctx context.Context, userID int64, b domain.Budget) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO budgets(user_id, category, limit_amount) VALUES($1,$2,$3)
+ ON CONFLICT(user_id, category) DO UPDATE SET limit_amount=EXCLUDED.limit_amount`, userID, b.Category, money(b.Limit))
 	if err != nil {
 		return fmt.Errorf("upsert budget: %w", err)
 	}
 	return nil
 }
 
-func (s *Store) FindBudget(ctx context.Context, category string) (domain.Budget, error) {
+func (s *Store) FindBudget(ctx context.Context, userID int64, category string) (domain.Budget, error) {
 	b := domain.Budget{Category: category}
-	err := s.db.QueryRowContext(ctx, "SELECT (limit_amount*100)::bigint FROM budgets WHERE category=$1 FOR UPDATE", category).Scan(&b.Limit)
+	err := s.db.QueryRowContext(ctx, "SELECT (limit_amount*100)::bigint FROM budgets WHERE user_id=$1 AND category=$2 FOR UPDATE", userID, category).Scan(&b.Limit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Budget{}, domain.ErrNotFound
 	}
@@ -43,18 +44,18 @@ func (s *Store) FindBudget(ctx context.Context, category string) (domain.Budget,
 	return b, nil
 }
 
-func (s *Store) SumByCategory(ctx context.Context, category string) (int64, error) {
+func (s *Store) SumByCategory(ctx context.Context, userID int64, category string) (int64, error) {
 	var sum int64
-	err := s.db.QueryRowContext(ctx, "SELECT (COALESCE(SUM(amount),0)*100)::bigint FROM expenses WHERE category=$1", category).Scan(&sum)
+	err := s.db.QueryRowContext(ctx, "SELECT (COALESCE(SUM(amount),0)*100)::bigint FROM expenses WHERE user_id=$1 AND category=$2", userID, category).Scan(&sum)
 	if err != nil {
 		return 0, fmt.Errorf("read spent: %w", err)
 	}
 	return sum, nil
 }
 
-func (s *Store) InsertTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
-	err := s.db.QueryRowContext(ctx, `INSERT INTO expenses(amount, category, description, date)
- VALUES($1,$2,$3,$4::date) RETURNING id`, money(tx.Amount), tx.Category, tx.Description, tx.Date).Scan(&tx.ID)
+func (s *Store) InsertTransaction(ctx context.Context, userID int64, tx domain.Transaction) (domain.Transaction, error) {
+	err := s.db.QueryRowContext(ctx, `INSERT INTO expenses(user_id, amount, category, description, date)
+ VALUES($1,$2,$3,$4,$5::date) RETURNING id`, userID, money(tx.Amount), tx.Category, tx.Description, tx.Date).Scan(&tx.ID)
 	if err != nil {
 		return domain.Transaction{}, fmt.Errorf("insert expense: %w", err)
 	}
@@ -64,8 +65,8 @@ func (s *Store) InsertTransaction(ctx context.Context, tx domain.Transaction) (d
 // money переводит копейки в десятичную строку без float64.
 func money(cents int) string { return fmt.Sprintf("%d.%02d", cents/100, cents%100) }
 
-func (s *Store) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT category, (limit_amount*100)::bigint FROM budgets ORDER BY category")
+func (s *Store) ListBudgets(ctx context.Context, userID int64) ([]domain.Budget, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT category, (limit_amount*100)::bigint FROM budgets WHERE user_id=$1 ORDER BY category", userID)
 	if err != nil {
 		return nil, fmt.Errorf("list budgets: %w", err)
 	}
@@ -84,12 +85,30 @@ func (s *Store) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 	return result, nil
 }
 
-func (s *Store) ListTransactions(ctx context.Context) ([]domain.Transaction, error) {
+func (s *Store) ListTransactions(ctx context.Context, userID int64) ([]domain.Transaction, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, (amount*100)::bigint, category,
-        COALESCE(description,''), to_char(date,'YYYY-MM-DD') FROM expenses ORDER BY date DESC, id DESC`)
+        COALESCE(description,''), to_char(date,'YYYY-MM-DD') FROM expenses WHERE user_id=$1
+        ORDER BY date DESC, id DESC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list transactions: %w", err)
 	}
+	return scanTransactions(rows)
+}
+
+// ExportTransactions выгружает расходы владельца в хронологическом порядке.
+func (s *Store) ExportTransactions(ctx context.Context, userID int64, from, to string) ([]domain.Transaction, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, (amount*100)::bigint, category,
+        COALESCE(description,''), to_char(date,'YYYY-MM-DD') FROM expenses WHERE user_id=$1
+        AND (NULLIF($2::text,'') IS NULL OR date >= NULLIF($2::text,'')::date)
+        AND (NULLIF($3::text,'') IS NULL OR date <= NULLIF($3::text,'')::date)
+        ORDER BY date, id`, userID, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("export transactions: %w", err)
+	}
+	return scanTransactions(rows)
+}
+
+func scanTransactions(rows *sql.Rows) ([]domain.Transaction, error) {
 	defer rows.Close()
 	result := make([]domain.Transaction, 0)
 	for rows.Next() {
@@ -106,9 +125,9 @@ func (s *Store) ListTransactions(ctx context.Context) ([]domain.Transaction, err
 }
 
 // ReportCategories возвращает категории, по которым есть расходы за период.
-func (s *Store) ReportCategories(ctx context.Context, from, to string) ([]string, error) {
+func (s *Store) ReportCategories(ctx context.Context, userID int64, from, to string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT category FROM expenses
-        WHERE date >= $1::date AND date <= $2::date ORDER BY category`, from, to)
+        WHERE user_id = $1 AND date >= $2::date AND date <= $3::date ORDER BY category`, userID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("query report categories: %w", err)
 	}
@@ -128,12 +147,25 @@ func (s *Store) ReportCategories(ctx context.Context, from, to string) ([]string
 }
 
 // SumByCategoryPeriod считает сумму расходов категории за период в копейках.
-func (s *Store) SumByCategoryPeriod(ctx context.Context, category, from, to string) (int64, error) {
+func (s *Store) SumByCategoryPeriod(ctx context.Context, userID int64, category, from, to string) (int64, error) {
 	var sum int64
 	err := s.db.QueryRowContext(ctx, `SELECT (COALESCE(SUM(amount),0)*100)::bigint FROM expenses
-        WHERE category=$1 AND date >= $2::date AND date <= $3::date`, category, from, to).Scan(&sum)
+        WHERE user_id=$1 AND category=$2 AND date >= $3::date AND date <= $4::date`, userID, category, from, to).Scan(&sum)
 	if err != nil {
 		return 0, fmt.Errorf("sum category %q: %w", category, err)
 	}
 	return sum, nil
+}
+
+// BudgetLimits возвращает текущие лимиты владельца в копейках.
+func (s *Store) BudgetLimits(ctx context.Context, userID int64) (map[string]int64, error) {
+	budgets, err := s.ListBudgets(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	limits := make(map[string]int64, len(budgets))
+	for _, b := range budgets {
+		limits[b.Category] = int64(b.Limit)
+	}
+	return limits, nil
 }

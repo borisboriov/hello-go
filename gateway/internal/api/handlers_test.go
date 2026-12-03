@@ -24,7 +24,7 @@ import (
 func setupAPI(t *testing.T) http.Handler {
 	t.Helper()
 	svc, _ := setupService(t)
-	return NewHandler(svc)
+	return testHandler(t, svc)
 }
 
 func request(t *testing.T, handler http.Handler, method, path, body string, wantStatus int) *httptest.ResponseRecorder {
@@ -207,7 +207,7 @@ func TestRoutes(t *testing.T) {
 		{"ping_method", "POST", "/ping", "GET", 405},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			w := request(t, NewHandler(nil), tt.method, tt.path, "", tt.status)
+			w := request(t, testHandler(t, nil), tt.method, tt.path, "", tt.status)
 			if got := w.Header().Get("Allow"); got != tt.allow {
 				t.Fatalf("Allow=%q, want %q", got, tt.allow)
 			}
@@ -220,7 +220,7 @@ func TestRoutes(t *testing.T) {
 
 func TestConcurrentRequests(t *testing.T) {
 	svc, _ := setupService(t)
-	handlers := []http.Handler{NewHandler(svc), NewHandler(svc)}
+	handlers := []http.Handler{testHandler(t, svc), testHandler(t, svc)}
 	request(t, handlers[0], "POST", "/api/budgets", `{"category":"еда","limit":20}`, 201)
 	var wg sync.WaitGroup
 	type result struct {
@@ -288,7 +288,7 @@ func TestLogging(t *testing.T) {
 	previous := log.Writer()
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previous) })
-	request(t, NewHandler(nil), "GET", "/missing", "", 404)
+	request(t, testHandler(t, nil), "GET", "/missing", "", 404)
 	for _, part := range []string{"method=GET", "path=/missing", "duration="} {
 		if !strings.Contains(output.String(), part) {
 			t.Fatalf("log missing %q: %s", part, output.String())
@@ -305,7 +305,7 @@ func (slowService) GetReportSummary(ctx context.Context, _ *pb.ReportSummaryRequ
 }
 
 func TestTimeoutMiddlewareReturns504(t *testing.T) {
-	handler := NewHandlerWithTimeout(slowService{}, 20*time.Millisecond)
+	handler := testHandlerWithTimeout(t, slowService{}, 20*time.Millisecond)
 	w := request(t, handler, "GET", "/api/reports/summary?from=2026-01-01&to=2026-01-31", "", 504)
 	if got := decodeResponse[map[string]string](t, w); got["error"] != "request timeout or canceled" {
 		t.Fatal(got)

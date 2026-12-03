@@ -34,7 +34,7 @@ func OpenWithProbe(ctx context.Context) (Service, func(context.Context) error, f
 		return nil, nil, nil, err
 	}
 	store := pg.New(connection)
-	svc := service.New(domain.Repositories{Budgets: store, Expenses: store}, pg.NewTransactions(connection), store, cache.NewReports(client), cache.NewBudgets(client))
+	svc := service.New(domain.Repositories{Budgets: store, Expenses: store}, pg.NewTransactions(connection), store, cache.NewReports(client), cache.NewBudgets(client)).WithExport(store)
 	closeFn := sync.OnceValue(func() error { return errors.Join(client.Close(), connection.Close()) })
 	log.Println("Ledger: connected to PostgreSQL (pool: open=10 idle=5)")
 	options := client.Options()

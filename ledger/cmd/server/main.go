@@ -46,7 +46,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.UnaryInterceptor(rpc.OwnerInterceptor))
 	pb.RegisterLedgerServiceServer(server, &rpc.Server{Service: service, Probe: probe})
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ln) }()

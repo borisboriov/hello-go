@@ -8,9 +8,11 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/borisboriov/hello-go/ledger/internal/domain"
 	"github.com/borisboriov/hello-go/ledger/migrations"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
@@ -53,8 +55,6 @@ func Database(t *testing.T) *sql.DB {
 	t.Setenv("REDIS_ADDR", addr)
 	// Отдельная логическая БД для тестов; FLUSHDB не используется.
 	t.Setenv("REDIS_DB", "15")
-	// Ключ budgets:all общий для всех схем, поэтому очищается до и после теста.
-	clearKey(t, BudgetsKey)
 	connection, err := sql.Open("pgx", u.String())
 	if err != nil {
 		t.Fatal(err)
@@ -77,13 +77,25 @@ func Database(t *testing.T) *sql.DB {
 	return connection
 }
 
-// BudgetsKey — единственный ключ кеша списка бюджетов.
-const BudgetsKey = "budgets:all"
+var ownerSeq atomic.Int64
+
+// Owner возвращает идентификатор владельца, уникальный для теста и процесса.
+// Ключи Redis содержат владельца, поэтому параллельные тесты разных пакетов,
+// использующие общую Redis DB 15, не видят значения друг друга.
+func Owner(t *testing.T) int64 {
+	t.Helper()
+	owner := time.Now().UnixMicro()*100 + ownerSeq.Add(1)%100
+	clearKey(t, domain.BudgetsCacheKey(owner))
+	return owner
+}
+
+// BudgetsKey возвращает ключ списка бюджетов владельца.
+func BudgetsKey(owner int64) string { return domain.BudgetsCacheKey(owner) }
 
 // ReportKey очищает только ключ данного сценария до и после проверки.
-func ReportKey(t *testing.T, from, to string) string {
+func ReportKey(t *testing.T, owner int64, from, to string) string {
 	t.Helper()
-	key := "report:summary:" + from + ":" + to
+	key := domain.ReportCacheKey(owner, from, to)
 	clearKey(t, key)
 	return key
 }

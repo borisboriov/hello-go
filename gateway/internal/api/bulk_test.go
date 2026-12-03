@@ -40,7 +40,7 @@ func TestBulkImportPartialSuccess(t *testing.T) {
 	}}
 	body := `[{"amount":150,"category":"food","description":"lunch","date":"2026-11-22"},` +
 		`{"amount":0,"category":"food"},{"amount":1000,"category":"food"},{"amount":1,"category":"books"}]`
-	w := request(t, NewHandler(stub), "POST", "/api/transactions/bulk?workers=2", body, 200)
+	w := request(t, testHandler(t, stub), "POST", "/api/transactions/bulk?workers=2", body, 200)
 	got := decodeResponse[bulkImportResponse](t, w)
 	want := bulkImportResponse{Accepted: 1, Rejected: 3, Errors: []bulkImportErrorResponse{
 		{Index: 1, Error: "transaction amount must be positive"},
@@ -60,7 +60,7 @@ func TestBulkImportEmptyBatch(t *testing.T) {
 		}
 		return &pb.ImportResponse{}, nil
 	}}
-	w := request(t, NewHandler(stub), "POST", "/api/transactions/bulk", `[]`, 200)
+	w := request(t, testHandler(t, stub), "POST", "/api/transactions/bulk", `[]`, 200)
 	if got := decodeResponse[bulkImportResponse](t, w); got.Accepted != 0 || got.Rejected != 0 || got.Errors == nil || len(got.Errors) != 0 {
 		t.Fatalf("expected zero counts with an empty errors array, got %s", w.Body)
 	}
@@ -79,10 +79,10 @@ func TestBulkImportBadRequest(t *testing.T) {
 		{"invalid worker count", "?workers=many", `[]`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			request(t, NewHandler(nil), "POST", "/api/transactions/bulk"+tt.query, tt.body, 400)
+			request(t, testHandler(t, nil), "POST", "/api/transactions/bulk"+tt.query, tt.body, 400)
 		})
 	}
-	w := request(t, NewHandler(nil), "GET", "/api/transactions/bulk", "", 405)
+	w := request(t, testHandler(t, nil), "GET", "/api/transactions/bulk", "", 405)
 	if got := w.Header().Get("Allow"); got != "POST" {
 		t.Fatalf("Allow=%q", got)
 	}
@@ -93,7 +93,7 @@ func TestBulkImportTimeout(t *testing.T) {
 		<-ctx.Done()
 		return &pb.ImportResponse{Accepted: 1}, ctx.Err()
 	}}
-	server := NewHandlerWithTimeout(stub, 20*time.Millisecond)
+	server := testHandlerWithTimeout(t, stub, 20*time.Millisecond)
 	w := request(t, server, "POST", "/api/transactions/bulk", `[{"amount":1,"category":"food"}]`, http.StatusGatewayTimeout)
 	if got := decodeResponse[map[string]string](t, w)["error"]; got != "request timeout or canceled" {
 		t.Fatalf("timeout error=%q", got)

@@ -1,0 +1,27 @@
+syntax = "proto3";
+package auth.v1;
+option go_package = "github.com/borisboriov/hello-go/auth/auth/v1;authv1";
+
+import "google/protobuf/empty.proto";
+
+message Credentials {
+  string email = 1;
+  string password = 2;
+}
+message User {
+  int64 id = 1;
+  string email = 2;
+}
+// The access token is an HS256 JWT: sub is the user id, exp is the expiry time.
+message LoginResponse {
+  string access_token = 1;
+  string token_type = 2;
+  int64 expires_in = 3;
+  // Unix seconds.
+  int64 expires_at = 4;
+}
+service AuthService {
+  rpc Register(Credentials) returns (User);
+  rpc Login(Credentials) returns (LoginResponse);
+  rpc Ready(google.protobuf.Empty) returns (google.protobuf.Empty);
+}

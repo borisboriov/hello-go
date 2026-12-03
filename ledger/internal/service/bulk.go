@@ -24,7 +24,10 @@ type importResult struct {
 	err   error
 }
 
-func (s *Service) ImportTransactions(ctx context.Context, transactions []domain.Transaction, workers int) (domain.BulkImportSummary, error) {
+func (s *Service) ImportTransactions(ctx context.Context, userID int64, transactions []domain.Transaction, workers int) (domain.BulkImportSummary, error) {
+	if err := checkOwner(userID); err != nil {
+		return domain.BulkImportSummary{}, err
+	}
 	if workers <= 0 {
 		workers = defaultImportWorkers
 	}
@@ -60,7 +63,7 @@ func (s *Service) ImportTransactions(ctx context.Context, transactions []domain.
 					if !ok || ctx.Err() != nil {
 						return
 					}
-					_, err := s.createTransaction(ctx, job.transaction)
+					_, err := s.createTransaction(ctx, userID, job.transaction)
 					// The collector drains until all workers finish, including on cancellation.
 					// A committed expense must be counted even if the deadline has passed.
 					results <- importResult{index: job.index, err: err}

@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	authpb "github.com/borisboriov/hello-go/gateway/auth/v1"
 	"github.com/borisboriov/hello-go/gateway/internal/api"
 	pb "github.com/borisboriov/hello-go/gateway/ledger/v1"
 	"google.golang.org/grpc"
@@ -26,16 +27,10 @@ func main() {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	target := os.Getenv("LEDGER_ADDR")
-	if target == "" {
-		target = "localhost:50051"
-	}
-	conn, err := grpc.NewClient("passthrough:///"+target, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(1<<31-1)))
+	tokens, err := api.NewVerifier([]byte(os.Getenv("JWT_SECRET")))
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	service := pb.NewLedgerServiceClient(conn)
 	startup, err := duration("STARTUP_TIMEOUT", 30*time.Second)
 	if err != nil {
 		return err
@@ -44,17 +39,33 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	ledgerConn, ledgerTarget, err := dial("LEDGER_ADDR", "localhost:50051")
+	if err != nil {
+		return err
+	}
+	defer ledgerConn.Close()
+	authConn, authTarget, err := dial("AUTH_ADDR", "localhost:50052")
+	if err != nil {
+		return err
+	}
+	defer authConn.Close()
+	service := pb.NewLedgerServiceClient(ledgerConn)
+	auth := authpb.NewAuthServiceClient(authConn)
 	check, cancel := context.WithTimeout(ctx, startup)
 	defer cancel()
 	if _, err := service.Ready(check, &emptypb.Empty{}, grpc.WaitForReady(true)); err != nil {
-		return fmt.Errorf("connect to Ledger %s: %w", target, err)
+		return fmt.Errorf("connect to Ledger %s: %w", ledgerTarget, err)
 	}
-	log.Printf("Gateway connected to Ledger %s", target)
+	log.Printf("Gateway connected to Ledger %s", ledgerTarget)
+	if _, err := auth.Ready(check, &emptypb.Empty{}, grpc.WaitForReady(true)); err != nil {
+		return fmt.Errorf("connect to Auth %s: %w", authTarget, err)
+	}
+	log.Printf("Gateway connected to Auth %s", authTarget)
 	addr := os.Getenv("GATEWAY_ADDR")
 	if addr == "" {
 		addr = ":8080"
 	}
-	server := &http.Server{Addr: addr, Handler: api.NewHandler(service)}
+	server := &http.Server{Addr: addr, Handler: api.New(api.Config{Ledger: service, Auth: auth, Tokens: tokens})}
 	for _, setting := range []struct {
 		key      string
 		fallback time.Duration
@@ -85,6 +96,15 @@ func run() error {
 		defer cancel()
 		return server.Shutdown(drain)
 	}
+}
+
+func dial(key, fallback string) (*grpc.ClientConn, string, error) {
+	target := os.Getenv(key)
+	if target == "" {
+		target = fallback
+	}
+	conn, err := grpc.NewClient("passthrough:///"+target, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(1<<31-1)))
+	return conn, target, err
 }
 
 func duration(key string, fallback time.Duration) (time.Duration, error) {

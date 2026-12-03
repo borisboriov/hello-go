@@ -1,0 +1,455 @@
+openapi: 3.0.3
+info:
+  title: Система аналитики личных трат — HTTP API
+  version: 1.0.0
+  description: |
+    Gateway принимает HTTP-запросы и передаёт их в Ledger и Auth по gRPC.
+
+    * Суммы и лимиты — целые копейки (`45000` = 450,00 ₽). Даты — `YYYY-MM-DD`.
+    * Все пути `/api/` кроме регистрации и входа требуют заголовок
+      `Authorization: Bearer <access_token>`. Токен выдаёт `POST /api/auth/login`.
+    * Каждый пользователь видит и изменяет только свои бюджеты и расходы.
+    * Ошибки возвращаются единым JSON `{"error": "описание"}`.
+servers:
+  - url: http://localhost:8080
+    description: Локальный Docker Compose
+tags:
+  - name: auth
+    description: Регистрация и вход
+  - name: budgets
+  - name: transactions
+  - name: csv
+    description: Импорт и экспорт транзакций в CSV
+  - name: reports
+  - name: health
+security:
+  - bearerAuth: []
+paths:
+  /ping:
+    get:
+      tags: [health]
+      summary: Liveness HTTP-процесса
+      security: []
+      responses:
+        "200":
+          description: Процесс работает
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: {type: string, example: pong}
+  /ready:
+    get:
+      tags: [health]
+      summary: Готовность Ledger, Auth, PostgreSQL и Redis
+      security: []
+      responses:
+        "200":
+          description: Все зависимости доступны
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, example: ready}
+        "503": {$ref: "#/components/responses/Unavailable"}
+        "504": {$ref: "#/components/responses/Timeout"}
+  /api/auth/register:
+    post:
+      tags: [auth]
+      summary: Регистрация
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Credentials"}
+      responses:
+        "201":
+          description: Пользователь создан
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/User"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409":
+          description: Email уже зарегистрирован
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example: {error: user already exists}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Вход и получение JWT
+      description: |
+        Токен подписан HS256, содержит `sub` (идентификатор пользователя), `iss`
+        (`cashapp-auth`) и `exp`. Срок действия задаёт `JWT_TTL` (по умолчанию 12 ч).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Credentials"}
+      responses:
+        "200":
+          description: Токен доступа
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Token"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401":
+          description: Неверный email или пароль
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example: {error: invalid email or password}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+  /api/budgets:
+    get:
+      tags: [budgets]
+      summary: Бюджеты пользователя
+      description: Список кешируется в Redis под ключом `budgets:user:<id>` на 30 секунд.
+      responses:
+        "200":
+          description: Бюджеты по алфавиту категорий
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Budget"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+    post:
+      tags: [budgets]
+      summary: Создать или обновить лимит категории
+      description: Повторный запрос для той же категории обновляет её лимит (UPSERT).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Budget"}
+            example: {category: еда, limit: 10000}
+      responses:
+        "201":
+          description: Лимит сохранён
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Budget"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+  /api/transactions:
+    get:
+      tags: [transactions]
+      summary: Расходы пользователя
+      description: Порядок — `date DESC, id DESC`.
+      responses:
+        "200":
+          description: Расходы
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Transaction"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+    post:
+      tags: [transactions]
+      summary: Добавить расход
+      description: |
+        Если у категории есть лимит и расход превысит его, запись не создаётся
+        и возвращается 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NewTransaction"}
+            example: {amount: 3000, category: еда, description: обед, date: "2026-12-01"}
+      responses:
+        "201":
+          description: Расход сохранён
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Transaction"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/BudgetExceeded"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+  /api/transactions/bulk:
+    post:
+      tags: [transactions]
+      summary: Конкурентный пакетный импорт JSON
+      description: |
+        Ledger обрабатывает элементы пулом воркеров; каждый элемент проверяется
+        и сохраняется отдельно. Индексы ошибок — позиции во входном массиве с нуля.
+      parameters:
+        - {$ref: "#/components/parameters/Workers"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: {$ref: "#/components/schemas/NewTransaction"}
+      responses:
+        "200":
+          description: Сводка импорта, в том числе при частичном отказе
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BulkSummary"}
+              example:
+                accepted: 1
+                rejected: 1
+                errors: [{index: 1, error: budget exceeded}]
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+  /api/transactions/import.csv:
+    post:
+      tags: [csv]
+      summary: Импорт транзакций из CSV
+      description: |
+        Формат: UTF-8 (BOM допускается), разделитель — запятая, первая строка —
+        заголовок `amount,category,description,date`. `amount` — целые копейки,
+        `date` — `YYYY-MM-DD` (пустая дата — сегодня по UTC). Поля с запятыми,
+        кавычками и переводами строк заключаются в двойные кавычки по RFC 4180.
+
+        Файл разбирается целиком до записи. Неверный заголовок или синтаксис CSV
+        дают 400, и ни одна запись не сохраняется. Ошибки отдельных записей
+        (сумма, дата, число полей, лимит бюджета) попадают в сводку 200.
+        Максимальный размер тела — 1 MiB.
+      parameters:
+        - {$ref: "#/components/parameters/Workers"}
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema: {type: string}
+            example: |
+              amount,category,description,date
+              3000,еда,"обед, кафе ""Ромашка""",2026-12-01
+              abc,еда,ошибка суммы,2026-12-01
+              8000,еда,сверх лимита,2026-12-02
+      responses:
+        "200":
+          description: Сводка импорта
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CSVSummary"}
+              example:
+                accepted: 1
+                rejected: 2
+                errors:
+                  - {row: 2, line: 3, error: amount must be an integer number of kopecks}
+                  - {row: 3, line: 4, error: budget exceeded}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+  /api/transactions/export.csv:
+    get:
+      tags: [csv]
+      summary: Экспорт транзакций в CSV
+      description: |
+        Тот же формат, что и при импорте, строки по возрастанию даты и id.
+        Без параметров выгружаются все расходы; иначе нужны оба параметра.
+      parameters:
+        - {name: from, in: query, required: false, schema: {type: string, format: date}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date}}
+      responses:
+        "200":
+          description: CSV-файл
+          headers:
+            Content-Disposition:
+              schema: {type: string, example: attachment; filename="transactions.csv"}
+          content:
+            text/csv:
+              schema: {type: string}
+              example: |
+                amount,category,description,date
+                3000,еда,"обед, кафе ""Ромашка""",2026-12-01
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+  /api/reports/summary:
+    get:
+      tags: [reports]
+      summary: Отчёт по категориям за период
+      description: |
+        Период включает обе даты. Категории упорядочены по имени. Для каждой
+        категории с лимитом возвращаются `limit` и `limit_percent` = сумма за
+        период / текущий лимит × 100, округлённые до сотых; без лимита оба поля
+        равны `null`. Отчёт кешируется в Redis под ключом
+        `report:summary:v2:user:<id>:<from>:<to>` на 30 секунд; изменение
+        лимита сбрасывает отчёты пользователя, новые расходы видны после TTL.
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string, format: date}, example: "2026-12-01"}
+        - {name: to, in: query, required: true, schema: {type: string, format: date}, example: "2026-12-31"}
+      responses:
+        "200":
+          description: Отчёт
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Report"}
+              example:
+                from: "2026-12-01"
+                to: "2026-12-31"
+                total: 4500
+                categories:
+                  - {category: еда, amount: 3000, limit: 10000, limit_percent: 30}
+                  - {category: такси, amount: 1500, limit: null, limit_percent: null}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "504": {$ref: "#/components/responses/Timeout"}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Workers:
+      name: workers
+      in: query
+      required: false
+      description: Размер пула воркеров Ledger, по умолчанию 4, не больше 32.
+      schema: {type: integer, minimum: 1}
+  responses:
+    BadRequest:
+      description: Неверные данные
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: transaction amount must be positive}
+    Unauthorized:
+      description: Нет токена, неверная подпись или истёк срок действия
+      headers:
+        WWW-Authenticate:
+          schema: {type: string, example: Bearer realm="cashapp"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          examples:
+            missing: {value: {error: missing bearer token}}
+            invalid: {value: {error: invalid token}}
+            expired: {value: {error: token expired}}
+    BudgetExceeded:
+      description: Расход превысил бы лимит категории, запись не создана
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: budget exceeded}
+    Internal:
+      description: Внутренняя ошибка (например, Ledger или БД недоступны)
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: internal server error}
+    Unavailable:
+      description: Зависимость недоступна
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: ledger unavailable}
+    Timeout:
+      description: Истёк REQUEST_TIMEOUT или клиент отменил запрос
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+          example: {error: request timeout or canceled}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email: {type: string, format: email, example: student@example.com}
+        password: {type: string, minLength: 8, maxLength: 72, example: demo-password-1}
+    User:
+      type: object
+      properties:
+        id: {type: integer, format: int64, example: 1}
+        email: {type: string, example: student@example.com}
+    Token:
+      type: object
+      properties:
+        access_token: {type: string}
+        token_type: {type: string, example: Bearer}
+        expires_in: {type: integer, description: Секунд до истечения, example: 43200}
+        expires_at: {type: integer, description: Unix-время истечения}
+    Budget:
+      type: object
+      required: [category, limit]
+      properties:
+        category: {type: string, example: еда}
+        limit: {type: integer, format: int64, minimum: 1, description: Лимит в копейках, example: 10000}
+    NewTransaction:
+      type: object
+      required: [amount, category]
+      properties:
+        amount: {type: integer, format: int64, minimum: 1, description: Сумма в копейках, example: 3000}
+        category: {type: string, example: еда}
+        description: {type: string, example: обед}
+        date: {type: string, format: date, description: По умолчанию сегодня по UTC, example: "2026-12-01"}
+    Transaction:
+      allOf:
+        - $ref: "#/components/schemas/NewTransaction"
+        - type: object
+          properties:
+            id: {type: integer, format: int64, example: 42}
+    BulkSummary:
+      type: object
+      properties:
+        accepted: {type: integer}
+        rejected: {type: integer}
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              index: {type: integer, description: Позиция во входном массиве с нуля}
+              error: {type: string}
+    CSVSummary:
+      type: object
+      properties:
+        accepted: {type: integer}
+        rejected: {type: integer}
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              row: {type: integer, description: Номер записи данных с единицы (без заголовка)}
+              line: {type: integer, description: Строка файла, где начинается запись}
+              error: {type: string}
+    CategoryTotal:
+      type: object
+      properties:
+        category: {type: string}
+        amount: {type: integer, format: int64, description: Расход за период в копейках}
+        limit: {type: integer, format: int64, nullable: true, description: Текущий лимит в копейках}
+        limit_percent: {type: number, nullable: true, description: amount / limit × 100, до сотых}
+    Report:
+      type: object
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        total: {type: integer, format: int64, description: Итог в копейках}
+        categories:
+          type: array
+          items: {$ref: "#/components/schemas/CategoryTotal"}

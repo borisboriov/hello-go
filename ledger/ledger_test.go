@@ -13,7 +13,9 @@ import (
 	"github.com/borisboriov/hello-go/ledger/testutil"
 )
 
-func resetLedger(t *testing.T) Service {
+// resetLedger открывает Ledger на отдельной схеме и выдаёт уникального владельца,
+// чтобы ключи Redis разных тестов не пересекались.
+func resetLedger(t *testing.T) (Service, int64) {
 	t.Helper()
 	testutil.Database(t)
 	svc, closeFn, err := Open(context.Background())
@@ -25,7 +27,7 @@ func resetLedger(t *testing.T) Service {
 			t.Error(err)
 		}
 	})
-	return svc
+	return svc, testutil.Owner(t)
 }
 
 func TestAddTransaction(t *testing.T) {
@@ -48,21 +50,21 @@ func TestAddTransaction(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := resetLedger(t)
+			svc, owner := resetLedger(t)
 			if tt.limit > 0 {
-				if err := svc.SetBudget(context.Background(), Budget{Category: "еда", Limit: tt.limit}); err != nil {
+				if err := svc.SetBudget(context.Background(), owner, Budget{Category: "еда", Limit: tt.limit}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for _, tx := range tt.saved {
-				if err := svc.AddTransaction(context.Background(), tx); err != nil {
+				if err := svc.AddTransaction(context.Background(), owner, tx); err != nil {
 					t.Fatal(err)
 				}
 			}
-			before := mustTransactions(t, svc)
-			err := svc.AddTransaction(context.Background(), tt.tx)
+			before := mustTransactions(t, svc, owner)
+			err := svc.AddTransaction(context.Background(), owner, tt.tx)
 			assertValidationError(t, err, tt.wantErr)
-			after := mustTransactions(t, svc)
+			after := mustTransactions(t, svc, owner)
 			if tt.wantErr != "" {
 				if tt.wantErr == "budget exceeded" && !errors.Is(err, ErrBudgetExceeded) {
 					t.Fatalf("error = %v, want ErrBudgetExceeded", err)
@@ -106,20 +108,20 @@ func TestSetBudget(t *testing.T) {
 		{"blank_category", Budget{Category: " \t", Limit: 6000}, "category"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := resetLedger(t)
+			svc, owner := resetLedger(t)
 			original := Budget{Category: "еда", Limit: 5000}
-			if err := svc.SetBudget(context.Background(), original); err != nil {
+			if err := svc.SetBudget(context.Background(), owner, original); err != nil {
 				t.Fatal(err)
 			}
-			assertValidationError(t, svc.SetBudget(context.Background(), tt.budget), tt.wantErr)
+			assertValidationError(t, svc.SetBudget(context.Background(), owner, tt.budget), tt.wantErr)
 			want := original
 			if tt.wantErr == "" {
 				want = tt.budget
 			}
-			if got := mustBudgets(t, svc); !reflect.DeepEqual(got, []Budget{want}) {
+			if got := mustBudgets(t, svc, owner); !reflect.DeepEqual(got, []Budget{want}) {
 				t.Fatalf("budgets = %+v, want %+v", got, want)
 			}
-			if err := svc.AddTransaction(context.Background(), Transaction{Category: "еда", Amount: want.Limit}); err != nil {
+			if err := svc.AddTransaction(context.Background(), owner, Transaction{Category: "еда", Amount: want.Limit}); err != nil {
 				t.Fatalf("stored limit not applied: %v", err)
 			}
 		})
@@ -142,17 +144,17 @@ func TestLoadBudgets(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := resetLedger(t)
-			err := svc.LoadBudgets(context.Background(), tt.reader)
+			svc, owner := resetLedger(t)
+			err := svc.LoadBudgets(context.Background(), owner, tt.reader)
 			assertValidationError(t, err, tt.wantErr)
 			if tt.name == "read_error" && !errors.Is(err, readErr) {
 				t.Fatalf("read error not wrapped: %v", err)
 			}
 			if tt.wantErr != "" {
-				if len(mustBudgets(t, svc)) != 0 {
+				if len(mustBudgets(t, svc, owner)) != 0 {
 					t.Fatal("invalid budget was saved")
 				}
-			} else if got := mustBudgets(t, svc); !reflect.DeepEqual(got, []Budget{{Category: "Книги", Limit: 100}}) {
+			} else if got := mustBudgets(t, svc, owner); !reflect.DeepEqual(got, []Budget{{Category: "Книги", Limit: 100}}) {
 				t.Fatalf("loaded budgets = %+v", got)
 			}
 		})
@@ -160,39 +162,39 @@ func TestLoadBudgets(t *testing.T) {
 }
 
 func TestStorageCopies(t *testing.T) {
-	svc := resetLedger(t)
+	svc, owner := resetLedger(t)
 	for _, category := range []string{"b", "a"} {
-		if err := svc.SetBudget(context.Background(), Budget{Category: category, Limit: 5000}); err != nil {
+		if err := svc.SetBudget(context.Background(), owner, Budget{Category: category, Limit: 5000}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := svc.AddTransaction(context.Background(), Transaction{Amount: 450, Category: "a"}); err != nil {
+	if err := svc.AddTransaction(context.Background(), owner, Transaction{Amount: 450, Category: "a"}); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := mustBudgets(t, svc)
+	snapshot := mustBudgets(t, svc, owner)
 	if snapshot[0].Category != "a" || snapshot[1].Category != "b" {
 		t.Fatalf("budgets not sorted: %+v", snapshot)
 	}
 	snapshot[0].Limit = 1
-	txs := mustTransactions(t, svc)
+	txs := mustTransactions(t, svc, owner)
 	txs[0].Amount = 9999
-	if mustBudgets(t, svc)[0].Limit != 5000 || mustTransactions(t, svc)[0].Amount != 450 {
+	if mustBudgets(t, svc, owner)[0].Limit != 5000 || mustTransactions(t, svc, owner)[0].Amount != 450 {
 		t.Fatal("modifying a returned list changed storage")
 	}
 }
 
-func mustTransactions(t *testing.T, svc Service) []Transaction {
+func mustTransactions(t *testing.T, svc Service, owner int64) []Transaction {
 	t.Helper()
-	rows, err := svc.ListTransactions(context.Background())
+	rows, err := svc.ListTransactions(context.Background(), owner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return rows
 }
 
-func mustBudgets(t *testing.T, svc Service) []Budget {
+func mustBudgets(t *testing.T, svc Service, owner int64) []Budget {
 	t.Helper()
-	rows, err := svc.ListBudgets(context.Background())
+	rows, err := svc.ListBudgets(context.Background(), owner)
 	if err != nil {
 		t.Fatal(err)
 	}

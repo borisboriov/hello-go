@@ -29,7 +29,7 @@ type testStore struct {
 	listCalls int
 }
 
-func (s *testStore) SetBudget(_ context.Context, b domain.Budget) error {
+func (s *testStore) SetBudget(_ context.Context, _ int64, b domain.Budget) error {
 	s.setCalls++
 	if s.setErr != nil {
 		return s.setErr
@@ -38,18 +38,20 @@ func (s *testStore) SetBudget(_ context.Context, b domain.Budget) error {
 	return nil
 }
 
-func (s *testStore) ListBudgets(context.Context) ([]domain.Budget, error) {
+func (s *testStore) ListBudgets(context.Context, int64) ([]domain.Budget, error) {
 	s.listCalls++
 	return s.budgets, s.listErr
 }
 
-func (s *testStore) FindBudget(context.Context, string) (domain.Budget, error) {
+func (s *testStore) FindBudget(context.Context, int64, string) (domain.Budget, error) {
 	return s.budget, s.findErr
 }
 
-func (s *testStore) SumByCategory(context.Context, string) (int64, error) { return s.spent, s.sumErr }
+func (s *testStore) SumByCategory(context.Context, int64, string) (int64, error) {
+	return s.spent, s.sumErr
+}
 
-func (s *testStore) InsertTransaction(_ context.Context, tx domain.Transaction) (domain.Transaction, error) {
+func (s *testStore) InsertTransaction(_ context.Context, _ int64, tx domain.Transaction) (domain.Transaction, error) {
 	if s.insertErr != nil {
 		return domain.Transaction{}, s.insertErr
 	}
@@ -99,7 +101,7 @@ func TestCreateTransaction(t *testing.T) {
 			transactions := &testTransactions{store: store, err: tt.transactionErr}
 			svc := New(domain.Repositories{Budgets: store, Expenses: store}, transactions, nil, nil, nil)
 			before := time.Now().UTC().Format(time.DateOnly)
-			got, err := svc.CreateTransaction(context.Background(), domain.Transaction{Category: "food", Amount: tt.amount})
+			got, err := svc.CreateTransaction(context.Background(), testOwner, domain.Transaction{Category: "food", Amount: tt.amount})
 			if tt.invalid {
 				var validation *domain.ValidationError
 				if !errors.As(err, &validation) || transactions.calls != 0 {
@@ -121,12 +123,20 @@ func TestCreateTransaction(t *testing.T) {
 	}
 }
 
+// testOwner — владелец данных в тестах с подменёнными репозиториями.
+const testOwner int64 = 7
+
 type testReports struct {
 	calls  int
 	result domain.ReportSummary
+	limits map[string]int64
 }
 
-func (r *testReports) ReportCategories(context.Context, string, string) ([]string, error) {
+func (r *testReports) BudgetLimits(context.Context, int64) (map[string]int64, error) {
+	return r.limits, nil
+}
+
+func (r *testReports) ReportCategories(context.Context, int64, string, string) ([]string, error) {
 	r.calls++
 	names := make([]string, 0, len(r.result.Categories))
 	for _, c := range r.result.Categories {
@@ -135,7 +145,7 @@ func (r *testReports) ReportCategories(context.Context, string, string) ([]strin
 	return names, nil
 }
 
-func (r *testReports) SumByCategoryPeriod(_ context.Context, category, _, _ string) (int64, error) {
+func (r *testReports) SumByCategoryPeriod(_ context.Context, _ int64, category, _, _ string) (int64, error) {
 	for _, c := range r.result.Categories {
 		if c.Category == category {
 			return c.Amount, nil
@@ -154,10 +164,14 @@ func (brokenCache) Set(context.Context, string, domain.ReportSummary) error {
 	return errors.New("cache unavailable")
 }
 
+func (brokenCache) DeletePrefix(context.Context, string) error {
+	return errors.New("cache unavailable")
+}
+
 func TestReportWithoutCache(t *testing.T) {
 	reports := &testReports{result: domain.ReportSummary{From: "2026-01-01", To: "2026-01-31", Total: 123, Categories: []domain.CategoryTotal{{Category: "food", Amount: 123}}}}
 	svc := New(domain.Repositories{}, nil, reports, brokenCache{}, nil)
-	got, err := svc.GetReportSummary(context.Background(), reports.result.From, reports.result.To)
+	got, err := svc.GetReportSummary(context.Background(), testOwner, reports.result.From, reports.result.To)
 	if err != nil || got.Total != 123 || reports.calls != 1 {
 		t.Fatalf("cache failure blocked report: %+v, %v", got, err)
 	}
@@ -166,7 +180,7 @@ func TestReportWithoutCache(t *testing.T) {
 func TestInvalidBudgetBeforeStorage(t *testing.T) {
 	svc := New(domain.Repositories{}, nil, nil, nil, nil)
 	var validation *domain.ValidationError
-	if err := svc.SetBudget(context.Background(), domain.Budget{Category: "food"}); !errors.As(err, &validation) {
+	if err := svc.SetBudget(context.Background(), testOwner, domain.Budget{Category: "food"}); !errors.As(err, &validation) {
 		t.Fatalf("expected validation error: %v", err)
 	}
 }
@@ -221,15 +235,15 @@ func TestListBudgetsCache(t *testing.T) {
 	cache := &fakeBudgetCache{}
 	svc := New(domain.Repositories{Budgets: store}, nil, nil, nil, cache)
 
-	first, err := svc.ListBudgets(context.Background())
+	first, err := svc.ListBudgets(context.Background(), testOwner)
 	if err != nil || store.listCalls != 1 || cache.sets != 1 {
 		t.Fatalf("miss must read the repository and fill the cache: %v, repo=%d, sets=%d", err, store.listCalls, cache.sets)
 	}
-	second, err := svc.ListBudgets(context.Background())
+	second, err := svc.ListBudgets(context.Background(), testOwner)
 	if err != nil || store.listCalls != 1 || !reflect.DeepEqual(first, second) {
 		t.Fatalf("hit must not touch the repository: %v, repo=%d, %+v", err, store.listCalls, second)
 	}
-	for _, line := range []string{"budgets cache miss key=budgets:all", "budgets cache hit key=budgets:all"} {
+	for _, line := range []string{"budgets cache miss key=budgets:user:7", "budgets cache hit key=budgets:user:7"} {
 		if !strings.Contains(output.String(), line) {
 			t.Fatalf("log must contain %q: %s", line, output)
 		}
@@ -244,7 +258,7 @@ func TestListBudgetsCachesEmptyList(t *testing.T) {
 	cache := &fakeBudgetCache{}
 	svc := New(domain.Repositories{Budgets: store}, nil, nil, nil, cache)
 	for i := 0; i < 2; i++ {
-		got, err := svc.ListBudgets(context.Background())
+		got, err := svc.ListBudgets(context.Background(), testOwner)
 		if err != nil || got == nil || len(got) != 0 {
 			t.Fatalf("call %d: empty list must stay [] and not null: %#v, %v", i, got, err)
 		}
@@ -258,7 +272,7 @@ func TestListBudgetsNullInCacheIsMiss(t *testing.T) {
 	store := &testStore{budgets: []domain.Budget{{Category: "food", Limit: 100}}}
 	cache := &fakeBudgetCache{value: nil}
 	svc := New(domain.Repositories{Budgets: store}, nil, nil, nil, cache)
-	got, err := svc.ListBudgets(context.Background())
+	got, err := svc.ListBudgets(context.Background(), testOwner)
 	if err != nil || len(got) != 1 || store.listCalls != 1 {
 		t.Fatalf("got %+v, %v, repo=%d", got, err, store.listCalls)
 	}
@@ -269,7 +283,7 @@ func TestListBudgetsBrokenCache(t *testing.T) {
 	store := &testStore{budgets: []domain.Budget{{Category: "food", Limit: 100}}}
 	cache := &fakeBudgetCache{getErr: errors.New("cache unavailable"), setErr: errors.New("cache unavailable")}
 	svc := New(domain.Repositories{Budgets: store}, nil, nil, nil, cache)
-	got, err := svc.ListBudgets(context.Background())
+	got, err := svc.ListBudgets(context.Background(), testOwner)
 	if err != nil || len(got) != 1 || store.listCalls != 1 {
 		t.Fatalf("cache failure blocked budgets: %+v, %v", got, err)
 	}
@@ -283,7 +297,7 @@ func TestListBudgetsStorageErrorIsNotCached(t *testing.T) {
 	store := &testStore{listErr: storageErr}
 	cache := &fakeBudgetCache{}
 	svc := New(domain.Repositories{Budgets: store}, nil, nil, nil, cache)
-	if _, err := svc.ListBudgets(context.Background()); !errors.Is(err, storageErr) || cache.sets != 0 {
+	if _, err := svc.ListBudgets(context.Background(), testOwner); !errors.Is(err, storageErr) || cache.sets != 0 {
 		t.Fatalf("error=%v, sets=%d", err, cache.sets)
 	}
 }
@@ -307,7 +321,7 @@ func TestSetBudgetInvalidatesCache(t *testing.T) {
 			store := &testStore{setErr: tt.setErr}
 			cache := &fakeBudgetCache{value: []domain.Budget{{Category: "old", Limit: 1}}, delErr: tt.delErr}
 			svc := New(domain.Repositories{Budgets: store}, nil, nil, nil, cache)
-			err := svc.SetBudget(context.Background(), tt.budget)
+			err := svc.SetBudget(context.Background(), testOwner, tt.budget)
 			var validation *domain.ValidationError
 			switch {
 			case errors.As(tt.wantErr, &validation):
@@ -327,13 +341,13 @@ func TestSetBudgetInvalidatesCache(t *testing.T) {
 func TestSetBudgetMakesNextListFresh(t *testing.T) {
 	store := &testStore{budgets: []domain.Budget{{Category: "food", Limit: 100}}}
 	svc := New(domain.Repositories{Budgets: store}, nil, nil, nil, &fakeBudgetCache{})
-	if _, err := svc.ListBudgets(context.Background()); err != nil {
+	if _, err := svc.ListBudgets(context.Background(), testOwner); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SetBudget(context.Background(), domain.Budget{Category: "food", Limit: 200}); err != nil {
+	if err := svc.SetBudget(context.Background(), testOwner, domain.Budget{Category: "food", Limit: 200}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := svc.ListBudgets(context.Background())
+	got, err := svc.ListBudgets(context.Background(), testOwner)
 	if err != nil || !reflect.DeepEqual(got, []domain.Budget{{Category: "food", Limit: 200}}) || store.listCalls != 2 {
 		t.Fatalf("list after SetBudget must come from the repository: %+v, %v, repo=%d", got, err, store.listCalls)
 	}

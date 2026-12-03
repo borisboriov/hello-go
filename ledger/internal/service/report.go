@@ -14,11 +14,11 @@ var HeartbeatInterval = 400 * time.Millisecond
 
 // calculateReport считает суммы по категориям параллельно: одна горутина на
 // категорию. Все обращения к БД получают ctx, поэтому отмена прерывает SQL.
-func (s *Service) calculateReport(ctx context.Context, from, to string) (domain.ReportSummary, error) {
+func (s *Service) calculateReport(ctx context.Context, userID int64, from, to string) (domain.ReportSummary, error) {
 	stopHeartbeat := startHeartbeat(ctx, from, to)
 	defer stopHeartbeat()
 
-	categories, err := s.reports.ReportCategories(ctx, from, to)
+	categories, err := s.reports.ReportCategories(ctx, userID, from, to)
 	if err != nil {
 		return domain.ReportSummary{}, err
 	}
@@ -35,14 +35,25 @@ func (s *Service) calculateReport(ctx context.Context, from, to string) (domain.
 				errs[i] = err
 				return
 			}
-			sums[i], errs[i] = s.reports.SumByCategoryPeriod(ctx, category, from, to)
+			sums[i], errs[i] = s.reports.SumByCategoryPeriod(ctx, userID, category, from, to)
 		}(i, category)
 	}
+	// Лимиты читаются параллельно с суммами; процент берётся от текущего лимита.
+	var limits map[string]int64
+	var limitsErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		limits, limitsErr = s.reports.BudgetLimits(ctx, userID)
+	}()
 	wg.Wait()
 
 	if err := ctx.Err(); err != nil {
 		log.Printf("report: calculation aborted by ctx.Done: %v", err)
 		return domain.ReportSummary{}, err
+	}
+	if limitsErr != nil {
+		return domain.ReportSummary{}, limitsErr
 	}
 	result := domain.ReportSummary{From: from, To: to, Categories: make([]domain.CategoryTotal, 0, len(categories))}
 	for i, category := range categories {
@@ -50,7 +61,12 @@ func (s *Service) calculateReport(ctx context.Context, from, to string) (domain.
 			return domain.ReportSummary{}, errs[i]
 		}
 		result.Total += sums[i]
-		result.Categories = append(result.Categories, domain.CategoryTotal{Category: category, Amount: sums[i]})
+		item := domain.CategoryTotal{Category: category, Amount: sums[i]}
+		if limit, ok := limits[category]; ok && limit > 0 {
+			percent := domain.LimitPercent(sums[i], limit)
+			item.Limit, item.LimitPercent = &limit, &percent
+		}
+		result.Categories = append(result.Categories, item)
 	}
 	return result, nil
 }

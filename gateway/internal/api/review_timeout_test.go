@@ -24,7 +24,7 @@ func (lateSuccessService) GetReportSummary(ctx context.Context, r *pb.ReportSumm
 }
 
 func TestReviewDeadlineSuccessReturns504(t *testing.T) {
-	h := NewHandlerWithTimeout(lateSuccessService{}, 20*time.Millisecond)
+	h := testHandlerWithTimeout(t, lateSuccessService{}, 20*time.Millisecond)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/reports/summary?from=2026-01-01&to=2026-01-31", nil))
 	if w.Code != http.StatusGatewayTimeout {
@@ -35,7 +35,7 @@ func TestReviewDeadlineSuccessReturns504(t *testing.T) {
 func TestSlowBodyDeadline(t *testing.T) {
 	for _, route := range []string{"POST /api/transactions", "GET /api/budgets", "PUT /api/budgets", "GET /ping"} {
 		t.Run(route, func(t *testing.T) {
-			server := httptest.NewServer(NewHandlerWithTimeout(lateSuccessService{}, 30*time.Millisecond))
+			server := httptest.NewServer(testHandlerWithTimeout(t, lateSuccessService{}, 30*time.Millisecond))
 			defer server.Close()
 			conn, err := net.Dial("tcp", strings.TrimPrefix(server.URL, "http://"))
 			if err != nil {
@@ -57,7 +57,7 @@ func TestSlowBodyDeadline(t *testing.T) {
 }
 
 func TestBodyKeepAlive(t *testing.T) {
-	server := httptest.NewServer(NewHandlerWithTimeout(lateSuccessService{}, time.Second))
+	server := httptest.NewServer(testHandlerWithTimeout(t, lateSuccessService{}, time.Second))
 	defer server.Close()
 	conn, err := net.Dial("tcp", strings.TrimPrefix(server.URL, "http://"))
 	if err != nil {

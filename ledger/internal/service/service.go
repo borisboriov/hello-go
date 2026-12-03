@@ -12,59 +12,88 @@ import (
 	"github.com/borisboriov/hello-go/ledger/internal/domain"
 )
 
-const budgetsKey = "budgets:all"
-
 type Service struct {
 	repos        domain.Repositories
 	transactions domain.TransactionRunner
 	reports      domain.ReportRepository
 	cache        domain.ReportCache
 	budgetCache  domain.BudgetCache
+	export       domain.ExportRepository
 }
 
 func New(repos domain.Repositories, transactions domain.TransactionRunner, reports domain.ReportRepository, cache domain.ReportCache, budgetCache domain.BudgetCache) *Service {
 	return &Service{repos: repos, transactions: transactions, reports: reports, cache: cache, budgetCache: budgetCache}
 }
 
-func (s *Service) SetBudget(ctx context.Context, b domain.Budget) error {
+// WithExport подключает репозиторий выгрузки CSV.
+func (s *Service) WithExport(export domain.ExportRepository) *Service {
+	s.export = export
+	return s
+}
+
+func checkOwner(userID int64) error {
+	if userID <= 0 {
+		return domain.ErrOwnerRequired
+	}
+	return nil
+}
+
+func (s *Service) SetBudget(ctx context.Context, userID int64, b domain.Budget) error {
+	if err := checkOwner(userID); err != nil {
+		return err
+	}
 	if err := b.Validate(); err != nil {
 		return &domain.ValidationError{Err: err}
 	}
-	if err := s.repos.Budgets.SetBudget(ctx, b); err != nil {
+	if err := s.repos.Budgets.SetBudget(ctx, userID, b); err != nil {
 		return err
 	}
-	// Запись уже в БД: сбой кеша не отменяет её, устаревший список живёт не дольше TTL.
+	// Запись уже в БД: сбой кеша не отменяет её, устаревшие данные живут не дольше TTL.
+	key := domain.BudgetsCacheKey(userID)
 	if s.budgetCache != nil {
-		if err := s.budgetCache.Delete(ctx, budgetsKey); err != nil {
-			log.Printf("budgets cache invalidation failed key=%s: %v", budgetsKey, err)
+		if err := s.budgetCache.Delete(ctx, key); err != nil {
+			log.Printf("budgets cache invalidation failed key=%s: %v", key, err)
 		} else {
-			log.Printf("budgets cache invalidated key=%s", budgetsKey)
+			log.Printf("budgets cache invalidated key=%s", key)
+		}
+	}
+	// Процент в отчёте считается от текущего лимита, поэтому отчёты владельца сбрасываются.
+	if s.cache != nil {
+		prefix := domain.ReportCachePrefix(userID)
+		if err := s.cache.DeletePrefix(ctx, prefix); err != nil {
+			log.Printf("report cache invalidation failed prefix=%s: %v", prefix, err)
+		} else {
+			log.Printf("report cache invalidated prefix=%s", prefix)
 		}
 	}
 	return nil
 }
 
-func (s *Service) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
+func (s *Service) ListBudgets(ctx context.Context, userID int64) ([]domain.Budget, error) {
+	if err := checkOwner(userID); err != nil {
+		return nil, err
+	}
+	key := domain.BudgetsCacheKey(userID)
 	if s.budgetCache != nil {
-		result, err := s.budgetCache.Get(ctx, budgetsKey)
+		result, err := s.budgetCache.Get(ctx, key)
 		if err == nil && result != nil {
-			log.Printf("budgets cache hit key=%s", budgetsKey)
+			log.Printf("budgets cache hit key=%s", key)
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
 			return result, nil
 		}
 		if err != nil && !errors.Is(err, domain.ErrCacheMiss) {
-			log.Printf("budgets cache read failed key=%s: %v", budgetsKey, err)
+			log.Printf("budgets cache read failed key=%s: %v", key, err)
 		}
 	}
-	log.Printf("budgets cache miss key=%s", budgetsKey)
-	result, err := s.repos.Budgets.ListBudgets(ctx)
+	log.Printf("budgets cache miss key=%s", key)
+	result, err := s.repos.Budgets.ListBudgets(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 	if s.budgetCache != nil {
-		if err := s.budgetCache.Set(ctx, budgetsKey, result); err != nil {
+		if err := s.budgetCache.Set(ctx, key, result); err != nil {
 			log.Printf("budgets cache write failed: %v", err)
 		}
 	}
@@ -74,24 +103,30 @@ func (s *Service) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 	return result, nil
 }
 
-func (s *Service) ListTransactions(ctx context.Context) ([]domain.Transaction, error) {
-	return s.repos.Expenses.ListTransactions(ctx)
+func (s *Service) ListTransactions(ctx context.Context, userID int64) ([]domain.Transaction, error) {
+	if err := checkOwner(userID); err != nil {
+		return nil, err
+	}
+	return s.repos.Expenses.ListTransactions(ctx, userID)
 }
 
-func (s *Service) AddTransaction(ctx context.Context, tx domain.Transaction) error {
-	_, err := s.CreateTransaction(ctx, tx)
+func (s *Service) AddTransaction(ctx context.Context, userID int64, tx domain.Transaction) error {
+	_, err := s.CreateTransaction(ctx, userID, tx)
 	return err
 }
 
-func (s *Service) CreateTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
-	result, err := s.createTransaction(ctx, tx)
+func (s *Service) CreateTransaction(ctx context.Context, userID int64, tx domain.Transaction) (domain.Transaction, error) {
+	result, err := s.createTransaction(ctx, userID, tx)
 	if err != nil {
 		return result, err
 	}
 	return result, ctx.Err()
 }
 
-func (s *Service) createTransaction(ctx context.Context, tx domain.Transaction) (domain.Transaction, error) {
+func (s *Service) createTransaction(ctx context.Context, userID int64, tx domain.Transaction) (domain.Transaction, error) {
+	if err := checkOwner(userID); err != nil {
+		return domain.Transaction{}, err
+	}
 	if err := tx.Validate(); err != nil {
 		return domain.Transaction{}, &domain.ValidationError{Err: err}
 	}
@@ -100,12 +135,12 @@ func (s *Service) createTransaction(ctx context.Context, tx domain.Transaction) 
 	}
 	var result domain.Transaction
 	err := s.transactions.WithinTransaction(ctx, func(repos domain.Repositories) error {
-		budget, err := repos.Budgets.FindBudget(ctx, tx.Category)
+		budget, err := repos.Budgets.FindBudget(ctx, userID, tx.Category)
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return err
 		}
 		if err == nil {
-			spent, err := repos.Expenses.SumByCategory(ctx, tx.Category)
+			spent, err := repos.Expenses.SumByCategory(ctx, userID, tx.Category)
 			if err != nil {
 				return err
 			}
@@ -113,7 +148,7 @@ func (s *Service) createTransaction(ctx context.Context, tx domain.Transaction) 
 				return domain.ErrBudgetExceeded
 			}
 		}
-		result, err = repos.Expenses.InsertTransaction(ctx, tx)
+		result, err = repos.Expenses.InsertTransaction(ctx, userID, tx)
 		return err
 	})
 	if err != nil {
@@ -122,7 +157,7 @@ func (s *Service) createTransaction(ctx context.Context, tx domain.Transaction) 
 	return result, nil
 }
 
-func (s *Service) LoadBudgets(ctx context.Context, r io.Reader) error {
+func (s *Service) LoadBudgets(ctx context.Context, userID int64, r io.Reader) error {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return fmt.Errorf("не удалось прочитать бюджеты: %w", err)
@@ -132,20 +167,28 @@ func (s *Service) LoadBudgets(ctx context.Context, r io.Reader) error {
 		return fmt.Errorf("не удалось разобрать JSON бюджетов: %w", err)
 	}
 	for i, b := range loaded {
-		if err := s.SetBudget(ctx, b); err != nil {
+		if err := s.SetBudget(ctx, userID, b); err != nil {
 			return fmt.Errorf("не удалось загрузить бюджет %d: %w", i+1, err)
 		}
 	}
 	return nil
 }
 
-func (s *Service) GetReportSummary(ctx context.Context, from, to string) (domain.ReportSummary, error) {
+// validPeriod проверяет даты отчёта и выгрузки: обе в формате YYYY-MM-DD, from <= to.
+func validPeriod(from, to string) bool {
 	start, errFrom := time.Parse(time.DateOnly, from)
 	end, errTo := time.Parse(time.DateOnly, to)
-	if errFrom != nil || errTo != nil || start.Year() < 1 || end.Year() < 1 || start.After(end) {
+	return errFrom == nil && errTo == nil && start.Year() >= 1 && end.Year() >= 1 && !start.After(end)
+}
+
+func (s *Service) GetReportSummary(ctx context.Context, userID int64, from, to string) (domain.ReportSummary, error) {
+	if err := checkOwner(userID); err != nil {
+		return domain.ReportSummary{}, err
+	}
+	if !validPeriod(from, to) {
 		return domain.ReportSummary{}, domain.ErrInvalidReportDates
 	}
-	key := "report:summary:" + from + ":" + to
+	key := domain.ReportCacheKey(userID, from, to)
 	if s.cache != nil {
 		result, err := s.cache.Get(ctx, key)
 		if err == nil && result.From == from && result.To == to && result.Categories != nil {
@@ -160,7 +203,7 @@ func (s *Service) GetReportSummary(ctx context.Context, from, to string) (domain
 		}
 	}
 	log.Printf("report cache miss key=%s", key)
-	result, err := s.calculateReport(ctx, from, to)
+	result, err := s.calculateReport(ctx, userID, from, to)
 	if err != nil {
 		return domain.ReportSummary{}, err
 	}

@@ -75,9 +75,21 @@ func (tx Transaction) Validate() error {
 	return nil
 }
 
+// CategoryTotal — расход категории за период. Limit — текущий лимит категории,
+// LimitPercent — доля лимита в процентах с точностью до сотых. Без лимита оба поля nil
+// и сериализуются как JSON null.
 type CategoryTotal struct {
-	Category string `json:"category"`
-	Amount   int64  `json:"amount"`
+	Category     string   `json:"category"`
+	Amount       int64    `json:"amount"`
+	Limit        *int64   `json:"limit"`
+	LimitPercent *float64 `json:"limit_percent"`
+}
+
+// LimitPercent возвращает amount / limit × 100, округлённое до сотых по правилу
+// half-up. Расчёт идёт в целых сотых процента, без накопления ошибки float64.
+func LimitPercent(amount, limit int64) float64 {
+	hundredths := (amount*10000 + limit/2) / limit
+	return float64(hundredths) / 100
 }
 
 type ReportSummary struct {
@@ -107,6 +119,9 @@ func (e *ValidationError) Error() string { return e.Err.Error() }
 func (e *ValidationError) Unwrap() error { return e.Err }
 
 var ErrNotFound = errors.New("not found")
+
+// ErrOwnerRequired означает вызов без идентификатора владельца данных.
+var ErrOwnerRequired = errors.New("owner is required")
 
 // ErrCacheMiss отличает отсутствие ключа в кеше от сбоя самого кеша.
 var ErrCacheMiss = errors.New("cache miss")

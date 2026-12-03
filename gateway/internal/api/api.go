@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"time"
 
+	authpb "github.com/borisboriov/hello-go/gateway/auth/v1"
+	"github.com/borisboriov/hello-go/gateway/docs"
 	pb "github.com/borisboriov/hello-go/gateway/ledger/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -18,23 +20,45 @@ import (
 
 const contentType = "application/json; charset=utf-8"
 
-type Handler struct{ service pb.LedgerServiceClient }
-
-// NewHandler подключает маршруты и middleware ко всему HTTP-слою.
-// Таймаут берётся из REQUEST_TIMEOUT (по умолчанию DefaultRequestTimeout).
-func NewHandler(service pb.LedgerServiceClient) http.Handler {
-	return NewHandlerWithTimeout(service, RequestTimeoutFromEnv())
+// Config собирает зависимости HTTP-слоя. Timeout = 0 означает RequestTimeoutFromEnv.
+type Config struct {
+	Ledger  pb.LedgerServiceClient
+	Auth    authpb.AuthServiceClient
+	Tokens  *Verifier
+	Timeout time.Duration
 }
 
-// NewHandlerWithTimeout позволяет задать таймаут явно (например, в тестах).
-func NewHandlerWithTimeout(service pb.LedgerServiceClient, timeout time.Duration) http.Handler {
-	h := &Handler{service: service}
-	return Logging(Timeout(timeout)(http.HandlerFunc(h.serveHTTP)))
+type Handler struct {
+	service pb.LedgerServiceClient
+	auth    authpb.AuthServiceClient
+}
+
+// New подключает маршруты и middleware ко всему HTTP-слою. Финансовые маршруты
+// доступны только с действительным JWT (см. RequireAuth).
+func New(cfg Config) http.Handler {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = RequestTimeoutFromEnv()
+	}
+	h := &Handler{service: cfg.Ledger, auth: cfg.Auth}
+	return Logging(Timeout(timeout)(RequireAuth(cfg.Tokens)(http.HandlerFunc(h.serveHTTP))))
 }
 
 func (h *Handler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	switch r.URL.Path {
+	case "/api/auth/register":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		h.register(w, r)
+	case "/api/auth/login":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		h.login(w, r)
 	case "/api/transactions":
 		switch r.Method {
 		case http.MethodPost:
@@ -50,6 +74,18 @@ func (h *Handler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.importTransactions(w, r)
+	case "/api/transactions/import.csv":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		h.importCSV(w, r)
+	case "/api/transactions/export.csv":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		h.exportCSV(w, r)
 	case "/api/budgets":
 		switch r.Method {
 		case http.MethodPost:
@@ -64,16 +100,7 @@ func (h *Handler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			methodNotAllowed(w, "GET")
 			return
 		}
-		report, err := h.service.GetReportSummary(r.Context(), &pb.ReportSummaryRequest{From: r.URL.Query().Get("from"), To: r.URL.Query().Get("to")})
-		if err != nil {
-			writeLedgerError(w, r, err)
-			return
-		}
-		out := reportResponse{From: report.From, To: report.To, Total: report.Total, Categories: make([]categoryTotal, 0, len(report.Categories))}
-		for _, c := range report.Categories {
-			out.Categories = append(out.Categories, categoryTotal{Category: c.Category, Amount: c.Amount})
-		}
-		writeJSON(w, http.StatusOK, out)
+		h.reportSummary(w, r)
 	case "/ready":
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, "GET")
@@ -83,6 +110,10 @@ func (h *Handler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "ledger unavailable")
 			return
 		}
+		if _, err := h.auth.Ready(r.Context(), &emptypb.Empty{}); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "auth unavailable")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	case "/ping":
 		if r.Method != http.MethodGet {
@@ -90,6 +121,20 @@ func (h *Handler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"message": "pong"})
+	case "/openapi.yaml":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+		_, _ = w.Write(docs.OpenAPI)
+	case "/docs":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(docs.SwaggerUI)
 	default:
 		writeError(w, http.StatusNotFound, "not found")
 	}
@@ -149,6 +194,19 @@ func (h *Handler) listBudgets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+func (h *Handler) reportSummary(w http.ResponseWriter, r *http.Request) {
+	report, err := h.service.GetReportSummary(r.Context(), &pb.ReportSummaryRequest{From: r.URL.Query().Get("from"), To: r.URL.Query().Get("to")})
+	if err != nil {
+		writeLedgerError(w, r, err)
+		return
+	}
+	out := reportResponse{From: report.From, To: report.To, Total: report.Total, Categories: make([]categoryTotal, 0, len(report.Categories))}
+	for _, c := range report.Categories {
+		out.Categories = append(out.Categories, categoryTotal{Category: c.Category, Amount: c.Amount, Limit: c.Limit, LimitPercent: c.LimitPercent})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any, kind string) error {
 	defer r.Body.Close()
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -168,10 +226,17 @@ func writeLedgerError(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, status, message)
 }
 
-func ledgerErrorResponse(r *http.Request, err error) (int, string) {
+func requestAborted(r *http.Request, err error) bool {
 	// Драйвер БД не всегда оборачивает ошибку контекста, поэтому проверяем и сам ctx.
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || r.Context().Err() != nil {
 		log.Printf("request aborted path=%s: %v", r.URL.Path, err)
+		return true
+	}
+	return false
+}
+
+func ledgerErrorResponse(r *http.Request, err error) (int, string) {
+	if requestAborted(r, err) {
 		return TimeoutStatus, "request timeout or canceled"
 	}
 	switch status.Code(err) {
@@ -179,6 +244,8 @@ func ledgerErrorResponse(r *http.Request, err error) (int, string) {
 		return http.StatusBadRequest, status.Convert(err).Message()
 	case codes.FailedPrecondition, codes.Aborted:
 		return http.StatusConflict, "budget exceeded"
+	case codes.Unauthenticated:
+		return http.StatusUnauthorized, "authentication required"
 	case codes.Canceled, codes.DeadlineExceeded:
 		return TimeoutStatus, "request timeout or canceled"
 	}

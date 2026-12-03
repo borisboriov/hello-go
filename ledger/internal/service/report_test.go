@@ -19,11 +19,11 @@ type slowReports struct {
 	maxActive  atomic.Int32
 }
 
-func (r *slowReports) ReportCategories(context.Context, string, string) ([]string, error) {
+func (r *slowReports) ReportCategories(context.Context, int64, string, string) ([]string, error) {
 	return r.categories, nil
 }
 
-func (r *slowReports) SumByCategoryPeriod(ctx context.Context, category, _, _ string) (int64, error) {
+func (r *slowReports) SumByCategoryPeriod(ctx context.Context, _ int64, category, _, _ string) (int64, error) {
 	n := r.active.Add(1)
 	defer r.active.Add(-1)
 	for {
@@ -40,11 +40,15 @@ func (r *slowReports) SumByCategoryPeriod(ctx context.Context, category, _, _ st
 	}
 }
 
+func (r *slowReports) BudgetLimits(context.Context, int64) (map[string]int64, error) {
+	return nil, nil
+}
+
 func TestReportRunsCategoriesInParallel(t *testing.T) {
 	repo := &slowReports{categories: []string{"еда", "транспорт", "кафе"}, delay: 100 * time.Millisecond}
 	svc := New(domain.Repositories{}, nil, repo, nil, nil)
 	started := time.Now()
-	got, err := svc.GetReportSummary(context.Background(), "2026-01-01", "2026-01-31")
+	got, err := svc.GetReportSummary(context.Background(), testOwner, "2026-01-01", "2026-01-31")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +67,7 @@ func TestReportStopsOnContextTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err := svc.GetReportSummary(ctx, "2026-01-01", "2026-01-31")
+	_, err := svc.GetReportSummary(ctx, testOwner, "2026-01-01", "2026-01-31")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected deadline exceeded, got %v", err)
 	}

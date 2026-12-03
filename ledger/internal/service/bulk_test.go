@@ -31,7 +31,7 @@ func TestImportTransactionsMixedResults(t *testing.T) {
 		{Amount: 101, Category: "food"},
 		{Amount: 45, Category: "food"},
 	}
-	summary, err := svc.ImportTransactions(context.Background(), input, 3)
+	summary, err := svc.ImportTransactions(context.Background(), testOwner, input, 3)
 	if err != nil || summary.Accepted != 2 || summary.Rejected != 2 || len(summary.Errors) != 2 || len(store.saved) != 2 {
 		t.Fatalf("summary=%+v, saved=%+v, err=%v", summary, store.saved, err)
 	}
@@ -65,7 +65,7 @@ func TestImportTransactionsCancellationStopsWorkers(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		summary, err := svc.ImportTransactions(ctx, input, 0)
+		summary, err := svc.ImportTransactions(ctx, testOwner, input, 0)
 		done <- result{summary, err}
 	}()
 	timer := time.NewTimer(5 * time.Second)
@@ -107,7 +107,7 @@ func TestImportTransactionsKeepsCommittedExpenseOnCancellation(t *testing.T) {
 	})
 	svc := New(domain.Repositories{}, runner, nil, nil, nil)
 	tx := domain.Transaction{Amount: 1, Category: "food"}
-	summary, err := svc.ImportTransactions(ctx, []domain.Transaction{tx, tx}, 1)
+	summary, err := svc.ImportTransactions(ctx, testOwner, []domain.Transaction{tx, tx}, 1)
 	if !errors.Is(err, context.Canceled) || summary.Accepted != 1 || summary.Rejected != 0 || len(summary.Errors) != 0 || len(store.saved) != 1 {
 		t.Fatalf("summary=%+v, saved=%+v, err=%v", summary, store.saved, err)
 	}

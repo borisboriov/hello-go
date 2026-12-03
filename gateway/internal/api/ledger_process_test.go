@@ -47,6 +47,7 @@ func TestMain(m *testing.M) {
 func setupService(t *testing.T) (pb.LedgerServiceClient, func() error) {
 	t.Helper()
 	testutil.Database(t)
+	registerOwner(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, ledgerBinary)

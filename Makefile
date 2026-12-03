@@ -1,32 +1,49 @@
 GO ?= go
 PROTOC ?= protoc
 COMPOSE ?= docker compose
+MODULES := ledger auth gateway
 # source_relative writes the same wire contract into each service's own module.
-PROTO := ledger/v1/ledger.proto
+LEDGER_PROTO := ledger/v1/ledger.proto
+AUTH_PROTO := auth/v1/auth.proto
+REPO := github.com/borisboriov/hello-go
 GEN = $(shell $(GO) env GOPATH)/bin
 
-.PHONY: build test proto migrate-up migrate-down compose-up compose-down logs
+# $(1) — каталог модуля, $(2) — контракт в proto/, $(3) — Go-пакет внутри модуля.
+define protoc_gen
+PATH="$$PATH:$(GEN)" $(PROTOC) -I proto \
+  --go_out=$(1) --go_opt=paths=source_relative --go_opt=M$(2)=$(3) \
+  --go-grpc_out=$(1) --go-grpc_opt=paths=source_relative --go-grpc_opt=M$(2)=$(3) \
+  proto/$(2)
+endef
+
+.PHONY: build test cover proto migrate-up migrate-down compose-up compose-down logs
 build:
 	mkdir -p bin
 	cd ledger && $(GO) build -o ../bin/ledger ./cmd/server
+	cd auth && $(GO) build -o ../bin/auth ./cmd/server
 	cd gateway && $(GO) build -o ../bin/gateway .
 
+# TEST_FLAGS='-race -count=1 -coverprofile=cover.out' создаёт cover.out в каждом модуле.
 test:
-	cd ledger && $(GO) test $(TEST_FLAGS) ./...
-	cd gateway && $(GO) test $(TEST_FLAGS) ./...
+	@set -e; for module in $(MODULES); do \
+	  echo "== $$module"; (cd $$module && $(GO) test $(TEST_FLAGS) ./...); \
+	done
+
+cover:
+	@set -e; for module in $(MODULES); do \
+	  echo "== $$module"; (cd $$module && $(GO) tool cover -func=cover.out | tail -1); \
+	done
 
 proto:
-	@set -e; for module in ledger gateway; do \
-	  pkg=github.com/borisboriov/hello-go/$$module/ledger/v1; \
-	  PATH="$$PATH:$(GEN)" $(PROTOC) -I proto \
-	    --go_out=$$module --go_opt=paths=source_relative --go_opt=M$(PROTO)=$$pkg \
-	    --go-grpc_out=$$module --go-grpc_opt=paths=source_relative --go-grpc_opt=M$(PROTO)=$$pkg \
-	    proto/$(PROTO); \
-	done
+	$(call protoc_gen,ledger,$(LEDGER_PROTO),$(REPO)/ledger/ledger/v1)
+	$(call protoc_gen,gateway,$(LEDGER_PROTO),$(REPO)/gateway/ledger/v1)
+	$(call protoc_gen,auth,$(AUTH_PROTO),$(REPO)/auth/auth/v1)
+	$(call protoc_gen,gateway,$(AUTH_PROTO),$(REPO)/gateway/auth/v1)
 
 migrate-up:
 	$(COMPOSE) up -d --wait db
 	$(COMPOSE) run --build --rm --no-deps migrate up
+	$(COMPOSE) run --build --rm --no-deps auth-migrate up
 
 migrate-down:
 	$(COMPOSE) run --rm --no-deps migrate down
@@ -38,4 +55,4 @@ compose-down:
 	$(COMPOSE) down
 
 logs:
-	$(COMPOSE) logs -f gateway ledger db
+	$(COMPOSE) logs -f gateway ledger auth db

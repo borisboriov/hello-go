@@ -42,7 +42,11 @@ type reportResponse struct {
 	Categories []categoryTotal `json:"categories"`
 }
 
+// categoryTotal повторяет JSON кешированного отчёта Ledger. limit и
+// limit_percent равны null, если у категории нет лимита.
 type categoryTotal struct {
-	Category string `json:"category"`
-	Amount   int64  `json:"amount"`
+	Category     string   `json:"category"`
+	Amount       int64    `json:"amount"`
+	Limit        *int64   `json:"limit"`
+	LimitPercent *float64 `json:"limit_percent"`
 }

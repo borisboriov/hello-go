@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 
 	pb "github.com/borisboriov/hello-go/gateway/ledger/v1"
 )
@@ -19,14 +18,10 @@ type bulkImportErrorResponse struct {
 }
 
 func (h *Handler) importTransactions(w http.ResponseWriter, r *http.Request) {
-	var workers int
-	if query := r.URL.Query(); query.Has("workers") {
-		var err error
-		workers, err = strconv.Atoi(query.Get("workers"))
-		if err != nil || workers <= 0 {
-			writeError(w, http.StatusBadRequest, "workers must be a positive integer")
-			return
-		}
+	workers, ok := workersParam(r)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "workers must be a positive integer")
+		return
 	}
 	var input []CreateTransactionRequest
 	if err := decodeJSON(w, r, &input, "array"); err != nil {
