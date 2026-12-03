@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <style>
+      body { font-family: Arial, sans-serif; font-size: 14px; margin: 12px; }
+      label { display: block; margin-top: 10px; }
+      input { width: 100%; box-sizing: border-box; padding: 6px; margin-top: 4px; }
+      button { margin-top: 14px; padding: 6px 14px; }
+      #message { margin-top: 10px; color: #b00020; min-height: 1.2em; }
+    </style>
+  </head>
+  <body>
+    <form id="form">
+      <label>Email<input id="email" type="email" autocomplete="username" required></label>
+      <label>Пароль<input id="password" type="password" autocomplete="current-password" required></label>
+      <label><input id="register" type="checkbox" style="width:auto"> Создать новый аккаунт</label>
+      <button type="submit" id="submit">Войти</button>
+      <div id="message"></div>
+    </form>
+    <script>
+      // Пароль передаётся только в функцию login на сервере Apps Script и нигде не сохраняется.
+      document.getElementById('form').addEventListener('submit', function (event) {
+        event.preventDefault();
+        var button = document.getElementById('submit');
+        var message = document.getElementById('message');
+        button.disabled = true;
+        message.textContent = '';
+        google.script.run
+          .withSuccessHandler(function () { google.script.host.close(); })
+          .withFailureHandler(function (error) { message.textContent = error.message; button.disabled = false; })
+          .login(
+            document.getElementById('email').value,
+            document.getElementById('password').value,
+            document.getElementById('register').checked
+          );
+      });
+    </script>
+  </body>
+</html>
