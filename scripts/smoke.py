@@ -166,7 +166,8 @@ def main():
 
     # Redis: miss, затем hit с тем же ключом; TTL 1–30 с, значение совпадает с HTTP.
     compose(*redis, "DEL", report_key)
-    since = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # Запас на расхождение часов хоста и Docker; ключ уникален для запуска.
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     report = request("GET", report_path, token=token)
     assert report == {"from": older_day, "to": day, "total": 3050, "categories": [
         {"category": category, "amount": 3050, "limit": 10000, "limit_percent": 30.5}]}, report
@@ -218,9 +219,11 @@ def main():
     request("POST", "/api/transactions/import.csv", "sum,category\n1,a\n", 400, token, "text/csv")
     code, headers, raw = call("GET", f"/api/transactions/export.csv?from={csv_day}&to={csv_day}", token=token)
     assert code == 200 and headers["Content-Type"] == "text/csv; charset=utf-8", (code, headers)
-    assert raw.decode() == ("amount,category,description,date\n"
-                            f'500,{category},"кафе, ""Ромашка""",{csv_day}\n'
-                            f"700,{category}-csv,без лимита,{csv_day}\n"), raw.decode()
+    # Записи одного дня сортируются по id, а id назначают параллельные воркеры.
+    lines = raw.decode().splitlines()
+    assert lines[0] == "amount,category,description,date", lines
+    assert sorted(lines[1:]) == sorted([f'500,{category},"кафе, ""Ромашка""",{csv_day}',
+                                        f"700,{category}-csv,без лимита,{csv_day}"]), lines
     rows = compose(*psql, f"SELECT count(*), sum(amount) FROM expenses WHERE user_id={alice} AND date='{csv_day}'")
     assert rows == "2|12.00", rows
 
