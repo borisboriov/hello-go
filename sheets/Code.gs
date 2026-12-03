@@ -194,7 +194,7 @@ function loadReport() {
   range.offset(0, 1, rows.length, 2).setNumberFormat('#,##0.00');
   range.offset(0, 3, rows.length, 1).setNumberFormat('0.00');
   sheet.getRange(REPORT_FIRST_ROW + rows.length - 1, 1, 1, 2).setFontWeight('bold');
-  sheet.getRange('A3').setValue('Загружено ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss') +
+  sheet.getRange('A3').setValue('Загружено ' + Utilities.formatDate(new Date(), book.getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm:ss') +
     ' за ' + report.from + ' — ' + report.to + '. Суммы в рублях, проценты — расход / лимит × 100.');
   book.toast('Отчёт: ' + report.categories.length + ' категорий, итого ' + kopecksToText_(report.total) + ' ₽.', 'Траты', 5);
 }
@@ -259,11 +259,16 @@ function kopecksToText_(kopecks) {
   return (kopecks / 100).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-/** Дата из ячейки (Date или текст ГГГГ-ММ-ДД) → строка ГГГГ-ММ-ДД. Пустая ячейка — сегодня. */
+/**
+ * Дата из ячейки (Date или текст ГГГГ-ММ-ДД) → строка ГГГГ-ММ-ДД. Пустая ячейка — сегодня.
+ * Дата в ячейке — полночь в часовом поясе таблицы, поэтому форматируется в нём же,
+ * а не в поясе проекта скрипта: иначе при разных поясах уходил бы соседний день.
+ */
 function formatDate_(value) {
-  if (value instanceof Date) return Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  var zone = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
+  if (value instanceof Date) return Utilities.formatDate(value, zone, 'yyyy-MM-dd');
   var text = String(value).trim();
-  if (text === '') return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  if (text === '') return Utilities.formatDate(new Date(), zone, 'yyyy-MM-dd');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) throw new Error('дата должна быть в формате ГГГГ-ММ-ДД');
   return text;
 }

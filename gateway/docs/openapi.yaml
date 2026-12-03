@@ -435,7 +435,7 @@ components:
             type: object
             properties:
               row: {type: integer, description: Номер записи данных с единицы (без заголовка)}
-              line: {type: integer, description: Строка файла, где начинается запись}
+              line: {type: integer, description: "Строка файла, где начинается запись"}
               error: {type: string}
     CategoryTotal:
       type: object
@@ -443,7 +443,7 @@ components:
         category: {type: string}
         amount: {type: integer, format: int64, description: Расход за период в копейках}
         limit: {type: integer, format: int64, nullable: true, description: Текущий лимит в копейках}
-        limit_percent: {type: number, nullable: true, description: amount / limit × 100, до сотых}
+        limit_percent: {type: number, nullable: true, description: "amount / limit × 100, до сотых"}
     Report:
       type: object
       properties:
