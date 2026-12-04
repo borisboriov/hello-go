@@ -31,7 +31,7 @@ test:
 
 cover:
 	@set -e; for module in $(MODULES); do \
-	  echo "== $$module"; (cd $$module && $(GO) tool cover -func=cover.out | tail -1); \
+	  echo "== $$module"; (cd $$module && $(GO) tool cover -func=cover.out); \
 	done
 
 proto:

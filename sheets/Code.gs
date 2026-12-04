@@ -1,14 +1,3 @@
-/**
- * Google Таблица как интерфейс системы аналитики личных трат.
- *
- * Лист «Ввод»: одна строка — один расход. Сумма вводится в рублях и переводится
- * в целые копейки только здесь, на границе интерфейса; API работает в копейках.
- * Лист «Отчёт»: период в B1:B2, ниже — категории, суммы, лимиты, проценты и итог.
- *
- * Адрес API и токен хранятся в UserProperties — личных свойствах пользователя
- * скрипта, которые не видны другим редакторам таблицы. Пароль не сохраняется.
- */
-
 var INPUT_SHEET = 'Ввод';
 var REPORT_SHEET = 'Отчёт';
 var INPUT_HEADER = ['Дата (ГГГГ-ММ-ДД)', 'Категория', 'Сумма, ₽', 'Описание', 'Статус'];
@@ -28,8 +17,6 @@ function onOpen() {
     .addToUi();
 }
 
-// ---------- Настройка и вход ----------
-
 function configureApi() {
   var ui = SpreadsheetApp.getUi();
   var current = PropertiesService.getUserProperties().getProperty('API_URL') || '';
@@ -40,6 +27,7 @@ function configureApi() {
     ui.alert('Нужен адрес вида https://… — Apps Script не может обращаться к localhost и обычному HTTP.');
     return;
   }
+  if (current !== url) clearSession_();
   PropertiesService.getUserProperties().setProperty('API_URL', url);
   var ping = UrlFetchApp.fetch(url + '/ping', { muteHttpExceptions: true });
   ui.alert(ping.getResponseCode() === 200 ? 'Адрес сохранён, /ping отвечает.' : 'Адрес сохранён, но /ping вернул ' + ping.getResponseCode() + '.');
@@ -51,7 +39,6 @@ function showLogin() {
   SpreadsheetApp.getUi().showModalDialog(html, 'Вход в систему аналитики трат');
 }
 
-/** Вызывается из диалога Login.html. Ошибка показывается в диалоге. */
 function login(email, password, register) {
   var base = apiUrl_();
   if (register) {
@@ -61,17 +48,21 @@ function login(email, password, register) {
   var result = fetchJson_('post', base + '/api/auth/login', { email: email, password: password }, null);
   if (result.code !== 200) throw new Error(errorText_(result));
   var props = PropertiesService.getUserProperties();
-  props.setProperty('TOKEN', result.body.access_token);
-  props.setProperty('TOKEN_EXPIRES_AT', String(result.body.expires_at));
-  props.setProperty('EMAIL', email.trim().toLowerCase());
+  props.setProperties({TOKEN: result.body.access_token, TOKEN_URL: base,
+    TOKEN_EXPIRES_AT: String(result.body.expires_at), EMAIL: email.trim().toLowerCase()});
   SpreadsheetApp.getActive().toast('Вы вошли как ' + email + '. Токен действует до ' + new Date(result.body.expires_at * 1000).toLocaleString('ru-RU') + '.', 'Траты', 8);
 }
 
-function logout() {
+function clearSession_() {
   var props = PropertiesService.getUserProperties();
   props.deleteProperty('TOKEN');
   props.deleteProperty('TOKEN_EXPIRES_AT');
   props.deleteProperty('EMAIL');
+  props.deleteProperty('TOKEN_URL');
+}
+
+function logout() {
+  clearSession_();
   SpreadsheetApp.getActive().toast('Токен удалён.', 'Траты', 5);
 }
 
@@ -98,8 +89,6 @@ function setupSheets() {
   report.setColumnWidth(4, 190);
   book.toast('Листы «' + INPUT_SHEET + '» и «' + REPORT_SHEET + '» готовы.', 'Траты', 5);
 }
-
-// ---------- Отправка расхода ----------
 
 function sendSelectedExpense() {
   var ui = SpreadsheetApp.getUi();
@@ -150,8 +139,6 @@ function sendSelectedExpense() {
   statusCell.setValue('Ошибка ' + result.code + ': ' + message).setFontColor('#b00020');
 }
 
-// ---------- Отчёт ----------
-
 function loadReport() {
   var book = SpreadsheetApp.getActive();
   var sheet = book.getSheetByName(REPORT_SHEET);
@@ -183,7 +170,7 @@ function loadReport() {
   sheet.getRange(REPORT_FIRST_ROW, 1, last - REPORT_FIRST_ROW + 1, REPORT_HEADER.length).clearContent().setFontWeight('normal');
   var rows = report.categories.map(function (c) {
     return [
-      c.category,
+      c.category.charAt(0) === '=' || c.category.charAt(0) === "'" ? "'" + c.category : c.category,
       c.amount / 100,
       c.limit === null ? 'нет лимита' : c.limit / 100,
       c.limit_percent === null ? '—' : c.limit_percent
@@ -199,8 +186,6 @@ function loadReport() {
   book.toast('Отчёт: ' + report.categories.length + ' категорий, итого ' + kopecksToText_(report.total) + ' ₽.', 'Траты', 5);
 }
 
-// ---------- HTTP ----------
-
 function apiUrl_() {
   var url = PropertiesService.getUserProperties().getProperty('API_URL');
   if (!url) throw new Error('Сначала задайте адрес API: меню «Траты» → «Адрес API…».');
@@ -209,12 +194,13 @@ function apiUrl_() {
 
 function api_(method, path, payload) {
   var props = PropertiesService.getUserProperties();
-  var token = props.getProperty('TOKEN');
-  var expires = Number(props.getProperty('TOKEN_EXPIRES_AT') || 0);
-  if (!token || expires * 1000 <= Date.now()) {
+  var session = props.getProperties();
+  var token = session.TOKEN;
+  var expires = Number(session.TOKEN_EXPIRES_AT || 0);
+  if (!token || session.API_URL !== session.TOKEN_URL || expires * 1000 <= Date.now()) {
     throw new Error('Нужно войти: меню «Траты» → «Войти…».');
   }
-  var result = fetchJson_(method, apiUrl_() + path, payload, token);
+  var result = fetchJson_(method, session.API_URL + path, payload, token);
   if (result.code === 401) {
     props.deleteProperty('TOKEN');
     throw new Error('Токен отклонён (' + errorText_(result) + '). Войдите снова: меню «Траты» → «Войти…».');
@@ -244,9 +230,6 @@ function errorText_(result) {
   return result.body && result.body.error ? result.body.error : 'HTTP ' + result.code;
 }
 
-// ---------- Преобразования ----------
-
-/** Рубли из ячейки (число или текст «1 234,56») → целые копейки. */
 function rublesToKopecks_(value) {
   var number = typeof value === 'number' ? value : Number(String(value).replace(/[\s ₽]/g, '').replace(',', '.'));
   if (!isFinite(number) || number <= 0) throw new Error('сумма в рублях должна быть положительным числом');
@@ -259,11 +242,6 @@ function kopecksToText_(kopecks) {
   return (kopecks / 100).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-/**
- * Дата из ячейки (Date или текст ГГГГ-ММ-ДД) → строка ГГГГ-ММ-ДД. Пустая ячейка — сегодня.
- * Дата в ячейке — полночь в часовом поясе таблицы, поэтому форматируется в нём же,
- * а не в поясе проекта скрипта: иначе при разных поясах уходил бы соседний день.
- */
 function formatDate_(value) {
   var zone = SpreadsheetApp.getActive().getSpreadsheetTimeZone();
   if (value instanceof Date) return Utilities.formatDate(value, zone, 'yyyy-MM-dd');

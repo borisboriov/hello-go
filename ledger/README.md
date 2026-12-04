@@ -125,7 +125,7 @@ half-up в целых сотых долях процента (`domain.LimitPerce
 
 | Ключ | Метод | TTL | Когда сбрасывается |
 | --- | --- | --- | --- |
-| `report:summary:v2:user:<id>:<from>:<to>` | `GetReportSummary` | 30 с | по TTL; все отчёты владельца — после успешного `SetBudget` (`SCAN` + `DEL` по префиксу) |
+| `report:summary:v2:user:<id>:<from>:<to>` | `GetReportSummary` | 30 с | по TTL; все отчёты владельца — после изменения лимита, добавления расхода или импорта с принятыми строками (`SCAN` + `DEL` по префиксу) |
 | `budgets:user:<id>` | `ListBudgets` | 30 с | `DEL` после успешного `SetBudget` и по TTL |
 
 Идентификатор владельца в ключе разделяет кеш пользователей. Метка `v2` в ключе

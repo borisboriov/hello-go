@@ -84,6 +84,9 @@ sendJobs:
 	wg.Wait()
 	close(results)
 	failures := <-collected
+	if accepted.Load() > 0 {
+		s.invalidateReports(ctx, userID)
+	}
 	return domain.BulkImportSummary{
 		Accepted: accepted.Load(),
 		Rejected: rejected.Load(),

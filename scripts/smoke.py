@@ -205,8 +205,12 @@ def main():
         {"index": 1, "error": "transaction amount must be positive"},
         {"index": 2, "error": "budget exceeded"}]}, bulk
 
+    assert request("GET", report_path, token=token)["total"] == 3051
+
     # CSV: кавычки и запятая в описании, ошибочная строка, превышение лимита.
     csv_day = datetime.date(year, 7, 1).isoformat()
+    csv_report = f"/api/reports/summary?from={csv_day}&to={csv_day}"
+    assert request("GET", csv_report, token=token)["total"] == 0
     csv_body = ("amount,category,description,date\n"
                 f'500,{category},"кафе, ""Ромашка""",{csv_day}\n'
                 f"abc,{category},ошибка суммы,{csv_day}\n"
@@ -217,6 +221,7 @@ def main():
         {"row": 2, "line": 3, "error": "amount must be an integer number of kopecks"},
         {"row": 3, "line": 4, "error": "budget exceeded"}]}, imported
     request("POST", "/api/transactions/import.csv", "sum,category\n1,a\n", 400, token, "text/csv")
+    assert request("GET", csv_report, token=token)["total"] == 1200
     code, headers, raw = call("GET", f"/api/transactions/export.csv?from={csv_day}&to={csv_day}", token=token)
     assert code == 200 and headers["Content-Type"] == "text/csv; charset=utf-8", (code, headers)
     # Записи одного дня сортируются по id, а id назначают параллельные воркеры.

@@ -3,7 +3,7 @@
 Автор: Соскин Борис Яковлевич.
 
 Микросервисное приложение для учёта расходов и бюджетов по категориям. Интерфейс
-пользователя — Google Таблица с Apps Script, остальные клиенты работают с HTTP API.
+для локальной проверки — Swagger UI или cURL. В каталоге sheets лежит скрипт для Google Таблиц.
 
 | Компонент | Роль |
 | --- | --- |
@@ -13,7 +13,7 @@
 | **Google Таблица** (`sheets/`) | Apps Script: отправка строки расхода и загрузка отчёта в лист |
 
 ```text
-Google Таблица / curl ──HTTPS──▶ Gateway ──gRPC──▶ Auth ───▶ PostgreSQL (users)
+Swagger / curl ──localhost:8080──▶ Gateway ──gRPC──▶ Auth ───▶ PostgreSQL (users)
                                     │
                                     └──gRPC + x-user-id──▶ Ledger ──▶ PostgreSQL (budgets, expenses)
                                                               └────▶ Redis (кеш отчётов и бюджетов)
@@ -55,6 +55,16 @@ make logs           # Gateway, Ledger, Auth и PostgreSQL
 make compose-down   # том базы сохраняется; docker compose down -v удаляет его
 ```
 
+### Как проверить расход и отчёт
+
+Откройте http://localhost:8080/docs или запустите из корня проекта:
+
+```sh
+python3 scripts/smoke.py
+```
+
+Скрипт регистрирует тестовых пользователей, записывает расходы и сверяет итог отчёта с PostgreSQL и Redis. В конце успешного прогона появится строка `PASS`. Для этого сценария нужны Python 3 и работающий локальный Compose.
+
 ### Первый запрос с токеном
 
 ```sh
@@ -90,8 +100,7 @@ curl -s http://localhost:8080/api/budgets                                    # 4
   (владелец, категория), ключи Redis содержат идентификатор владельца.
 - Записи, созданные до появления авторизации, сохранены в БД с пустым
   `user_id` и через API не видны (см. [README Ledger](ledger/README.md#владельцы-данных)).
-- Публичный учебный стенд предназначен для демонстрационных данных: не вносите
-  реальные траты и не используйте рабочие пароли. Порт gRPC наружу не публикуется.
+- Gateway доступен на localhost. Сервисы Auth и Ledger общаются внутри сети Docker.
 
 ## Настройки
 
@@ -109,7 +118,7 @@ Compose читает `.env`; переменные оболочки имеют п
 | `LEDGER_PORT`, `LEDGER_ADDR` | gRPC Ledger: `:50051`; Gateway обращается к `ledger:50051`. |
 | `AUTH_PORT`, `AUTH_ADDR` | gRPC Auth: `:50052`; Gateway обращается к `auth:50052`. |
 | `GATEWAY_ADDR`, `GATEWAY_PORT` | Адрес HTTP внутри контейнера, `:8080`. |
-| `HTTP_BIND`, `HTTP_PORT` | Публикация Gateway на хосте, `0.0.0.0:8080`. Только для этого компьютера — `HTTP_BIND=127.0.0.1`. |
+| `HTTP_BIND`, `HTTP_PORT` | Адрес и порт Gateway на хосте. По умолчанию `127.0.0.1:8080`. |
 | `HTTP_READ_HEADER_TIMEOUT`, `HTTP_READ_TIMEOUT`, `HTTP_WRITE_TIMEOUT`, `HTTP_IDLE_TIMEOUT` | Таймауты HTTP-сервера: 5s, 10s, 10s, 60s. |
 | `REQUEST_TIMEOUT`, `STARTUP_TIMEOUT` | Дедлайн запроса, передаваемый в gRPC (2s), и ожидание Ledger и Auth при старте Gateway (30s). |
 | `SHUTDOWN_TIMEOUT`, `STOP_GRACE_PERIOD` | Завершение активных запросов после SIGTERM (10s) и ожидание Docker (15s). |
@@ -176,7 +185,7 @@ report cache hit key=report:summary:v2:user:1:2026-12-01:2026-12-31
 Лист «Ввод» и лист «Отчёт», меню **Траты** с двумя действиями: отправить
 выбранную строку расхода и загрузить отчёт за период. Суммы вводятся в рублях,
 скрипт переводит их в копейки; отчёт показывает категории, суммы, лимиты,
-проценты и итог. Скрипту нужен HTTPS-адрес Gateway, доступный из Apps Script.
+проценты и итог. Apps Script выполняется на стороне Google и не может вызвать Gateway по localhost. Локальный прогон проверяет API, а работу в живой таблице нужно проверять отдельно.
 Исходники и шаги подключения — в [sheets/README.md](sheets/README.md).
 
 ## Сборка, генерация и тесты

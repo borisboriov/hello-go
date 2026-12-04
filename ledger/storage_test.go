@@ -115,9 +115,9 @@ func TestReportCache(t *testing.T) {
 	if err := svc.AddTransaction(context.Background(), owner, Transaction{Amount: 1, Category: "a", Date: to}); err != nil {
 		t.Fatal(err)
 	}
-	hit, err := svc.GetReportSummary(ctx, owner, from, to)
-	if err != nil || !reflect.DeepEqual(hit, first) {
-		t.Fatalf("expected cached snapshot, got %+v, %v", hit, err)
+	updated, err := svc.GetReportSummary(ctx, owner, from, to)
+	if err != nil || updated.Total != 304 || updated.Categories[0].Amount != 102 {
+		t.Fatalf("after new expense: %+v, %v", updated, err)
 	}
 	// Истечение ключа должно привести к пересчёту из БД.
 	if err := reportCache.PExpire(ctx, key, time.Millisecond).Err(); err != nil {

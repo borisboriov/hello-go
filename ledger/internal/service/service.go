@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/borisboriov/hello-go/ledger/internal/domain"
 )
 
 type Service struct {
+	reportLocks  [32]sync.RWMutex
 	repos        domain.Repositories
 	transactions domain.TransactionRunner
 	reports      domain.ReportRepository
@@ -57,16 +59,26 @@ func (s *Service) SetBudget(ctx context.Context, userID int64, b domain.Budget) 
 			log.Printf("budgets cache invalidated key=%s", key)
 		}
 	}
-	// Процент в отчёте считается от текущего лимита, поэтому отчёты владельца сбрасываются.
-	if s.cache != nil {
-		prefix := domain.ReportCachePrefix(userID)
-		if err := s.cache.DeletePrefix(ctx, prefix); err != nil {
-			log.Printf("report cache invalidation failed prefix=%s: %v", prefix, err)
-		} else {
-			log.Printf("report cache invalidated prefix=%s", prefix)
-		}
-	}
+	s.invalidateReports(ctx, userID)
 	return nil
+}
+
+func (s *Service) invalidateReports(ctx context.Context, userID int64) {
+	if s.cache == nil {
+		return
+	}
+	// Дожидаемся расчётов, которые могли прочитать расходы до записи в БД.
+	lock := &s.reportLocks[userID%int64(len(s.reportLocks))]
+	lock.Lock()
+	defer lock.Unlock()
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	prefix := domain.ReportCachePrefix(userID)
+	if err := s.cache.DeletePrefix(cleanup, prefix); err != nil {
+		log.Printf("report cache invalidation failed prefix=%s: %v", prefix, err)
+	} else {
+		log.Printf("report cache invalidated prefix=%s", prefix)
+	}
 }
 
 func (s *Service) ListBudgets(ctx context.Context, userID int64) ([]domain.Budget, error) {
@@ -120,6 +132,7 @@ func (s *Service) CreateTransaction(ctx context.Context, userID int64, tx domain
 	if err != nil {
 		return result, err
 	}
+	s.invalidateReports(ctx, userID)
 	return result, ctx.Err()
 }
 
@@ -190,6 +203,9 @@ func (s *Service) GetReportSummary(ctx context.Context, userID int64, from, to s
 	}
 	key := domain.ReportCacheKey(userID, from, to)
 	if s.cache != nil {
+		lock := &s.reportLocks[userID%int64(len(s.reportLocks))]
+		lock.RLock()
+		defer lock.RUnlock()
 		result, err := s.cache.Get(ctx, key)
 		if err == nil && result.From == from && result.To == to && result.Categories != nil {
 			log.Printf("report cache hit key=%s", key)
