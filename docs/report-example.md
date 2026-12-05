@@ -51,6 +51,6 @@
 При первом запросе Ledger рассчитал отчёт по данным PostgreSQL, при втором вернул тот же результат из Redis. Сразу после записи `redis-cli TTL` показал 30 секунд.
 
 ```text
-report cache miss key=report:summary:v2:user:1:2026-12-01:2026-12-04
-report cache hit key=report:summary:v2:user:1:2026-12-01:2026-12-04
+report cache miss key=report:summary:v3:user:5:rev:5:2026-12-01:2026-12-04
+report cache hit key=report:summary:v3:user:5:rev:5:2026-12-01:2026-12-04
 ```

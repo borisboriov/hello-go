@@ -38,20 +38,3 @@ func (c *Reports) Set(ctx context.Context, key string, result domain.ReportSumma
 	}
 	return c.client.Set(ctx, key, raw, ReportTTL).Err()
 }
-
-// DeletePrefix удаляет ключи отчётов с данным префиксом. SCAN не блокирует Redis,
-// в отличие от KEYS; ключи одного владельца удаляются пачками.
-func (c *Reports) DeletePrefix(ctx context.Context, prefix string) error {
-	iter := c.client.Scan(ctx, 0, prefix+"*", 100).Iterator()
-	keys := make([]string, 0)
-	for iter.Next(ctx) {
-		keys = append(keys, iter.Val())
-	}
-	if err := iter.Err(); err != nil {
-		return err
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	return c.client.Del(ctx, keys...).Err()
-}

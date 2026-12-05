@@ -49,6 +49,7 @@ migrate-down:
 	$(COMPOSE) run --rm --no-deps migrate down
 
 compose-up:
+	-$(COMPOSE) up -d redis
 	$(COMPOSE) up -d --build --wait gateway
 
 compose-down:

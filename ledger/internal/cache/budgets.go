@@ -38,7 +38,3 @@ func (c *Budgets) Set(ctx context.Context, key string, budgets []domain.Budget) 
 	}
 	return c.client.Set(ctx, key, raw, BudgetsTTL).Err()
 }
-
-func (c *Budgets) Delete(ctx context.Context, key string) error {
-	return c.client.Del(ctx, key).Err()
-}

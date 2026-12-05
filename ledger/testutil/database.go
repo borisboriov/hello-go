@@ -2,7 +2,6 @@
 package testutil
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -12,10 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/borisboriov/hello-go/ledger/internal/domain"
 	"github.com/borisboriov/hello-go/ledger/migrations"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/redis/go-redis/v9"
 )
 
 // Database подготавливает DATABASE_URL; вызывающий код затем открывает Ledger.
@@ -84,34 +81,5 @@ var ownerSeq atomic.Int64
 // использующие общую Redis DB 15, не видят значения друг друга.
 func Owner(t *testing.T) int64 {
 	t.Helper()
-	owner := time.Now().UnixMicro()*100 + ownerSeq.Add(1)%100
-	clearKey(t, domain.BudgetsCacheKey(owner))
-	return owner
-}
-
-// BudgetsKey возвращает ключ списка бюджетов владельца.
-func BudgetsKey(owner int64) string { return domain.BudgetsCacheKey(owner) }
-
-// ReportKey очищает только ключ данного сценария до и после проверки.
-func ReportKey(t *testing.T, owner int64, from, to string) string {
-	t.Helper()
-	key := domain.ReportCacheKey(owner, from, to)
-	clearKey(t, key)
-	return key
-}
-
-// clearKey удаляет один ключ тестовой Redis DB сейчас и при завершении теста.
-func clearKey(t *testing.T, key string) {
-	t.Helper()
-	client := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR"), Password: os.Getenv("REDIS_PASSWORD"), DB: 15})
-	if err := client.Del(context.Background(), key).Err(); err != nil {
-		client.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := client.Del(context.Background(), key).Err(); err != nil {
-			t.Error(err)
-		}
-		client.Close()
-	})
+	return time.Now().UnixMicro()*100 + ownerSeq.Add(1)%100
 }

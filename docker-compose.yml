@@ -67,16 +67,17 @@ services:
       REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
       REDIS_DB: ${REDIS_DB:-0}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      LEDGER_METRICS_PORT: "9091"
       LEDGER_PORT: ${LEDGER_PORT:-50051}
       SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
     stop_grace_period: ${STOP_GRACE_PERIOD:-15s}
+    ports:
+      - "127.0.0.1:${LEDGER_METRICS_HOST_PORT:-9091}:9091"
     depends_on:
       db:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-      redis:
-        condition: service_healthy
   gateway:
     build: ./gateway
     environment:

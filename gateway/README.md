@@ -30,7 +30,7 @@ Gateway не запускается. HTTP-адрес берётся из `GATEWA
 | POST | `/api/transactions/import.csv?workers=2` | да | 200, сводка импорта CSV; 400 — заголовок или синтаксис |
 | GET | `/api/transactions/export.csv?from=…&to=…` | да | 200, `text/csv` |
 | GET | `/api/reports/summary?from=…&to=…` | да | 200, отчёт с процентами лимитов |
-| GET | `/ready` | нет | 200 или 503: Ledger, Auth, PostgreSQL, Redis |
+| GET | `/ready` | нет | 200 или 503: Ledger, Auth и PostgreSQL |
 | GET | `/ping` | нет | 200, `{"message":"pong"}` |
 | GET | `/openapi.yaml`, `/docs` | нет | описание API и Swagger UI |
 

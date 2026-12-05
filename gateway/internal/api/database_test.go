@@ -28,7 +28,6 @@ func TestCreateReturnsInsertedID(t *testing.T) {
 
 func TestReportEndpoint(t *testing.T) {
 	handler := setupAPI(t)
-	testutil.ReportKey(t, ownerFor(t), "2042-06-01", "2042-06-30")
 	request(t, handler, "POST", "/api/budgets", `{"category":"limited","limit":10000}`, 201)
 	request(t, handler, "POST", "/api/transactions", `{"amount":125,"category":"a","date":"2042-06-10"}`, 201)
 	request(t, handler, "POST", "/api/transactions", `{"amount":3000,"category":"limited","date":"2042-06-11"}`, 201)
@@ -119,8 +118,6 @@ func TestOwnersAreIsolated(t *testing.T) {
 		t.Fatalf("transactions leaked: a=%+v b=%+v", txA, txB)
 	}
 	path := "/api/reports/summary?from=2043-01-01&to=2043-01-31"
-	testutil.ReportKey(t, alice, "2043-01-01", "2043-01-31")
-	testutil.ReportKey(t, bob, "2043-01-01", "2043-01-31")
 	reportA := decodeResponse[reportResponse](t, request(t, a, "GET", path, "", 200))
 	reportB := decodeResponse[reportResponse](t, request(t, b, "GET", path, "", 200))
 	if reportA.Total != 100 || *reportA.Categories[0].LimitPercent != 100 || reportB.Total != 4000 || *reportB.Categories[0].LimitPercent != 80 {

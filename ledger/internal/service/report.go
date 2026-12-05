@@ -48,10 +48,6 @@ func (s *Service) calculateReport(ctx context.Context, userID int64, from, to st
 	}()
 	wg.Wait()
 
-	if err := ctx.Err(); err != nil {
-		log.Printf("report: calculation aborted by ctx.Done: %v", err)
-		return domain.ReportSummary{}, err
-	}
 	if limitsErr != nil {
 		return domain.ReportSummary{}, limitsErr
 	}

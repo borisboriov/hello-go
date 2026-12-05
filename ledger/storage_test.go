@@ -84,13 +84,13 @@ func TestPersistenceAndOrdering(t *testing.T) {
 func TestReportCache(t *testing.T) {
 	svc, owner := resetLedger(t)
 	ctx := context.Background()
-	reportCache, err := cache.Open(ctx)
+	reportCache, err := cache.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reportCache.Close() })
 	from, to := "2041-01-01", "2041-01-31"
-	key := testutil.ReportKey(t, owner, from, to)
+	key := domain.ReportCacheKey(owner, 3, from, to)
 	for _, tx := range []Transaction{
 		{Amount: 101, Category: "a", Date: from},
 		{Amount: 202, Category: "b", Date: to},
@@ -119,7 +119,8 @@ func TestReportCache(t *testing.T) {
 	if err != nil || updated.Total != 304 || updated.Categories[0].Amount != 102 {
 		t.Fatalf("after new expense: %+v, %v", updated, err)
 	}
-	// Истечение ключа должно привести к пересчёту из БД.
+	key = domain.ReportCacheKey(owner, 4, from, to)
+	// После истечения TTL отчёт пересчитывается.
 	if err := reportCache.PExpire(ctx, key, time.Millisecond).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -140,12 +141,12 @@ func TestReportCache(t *testing.T) {
 func TestBudgetsCache(t *testing.T) {
 	svc, owner := resetLedger(t)
 	ctx := context.Background()
-	client, err := cache.Open(ctx)
+	client, err := cache.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.Close() })
-	key := testutil.BudgetsKey(owner)
+	key := domain.BudgetsCacheKey(owner, 1)
 	exists := func() bool {
 		n, err := client.Exists(ctx, key).Result()
 		if err != nil {
@@ -157,7 +158,7 @@ func TestBudgetsCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	if exists() {
-		t.Fatal("SetBudget must leave no stale owner budgets key")
+		t.Fatal("next version should have no cached list yet")
 	}
 	// Первый вызов — промах: список читается из БД и сохраняется с TTL.
 	first, err := svc.ListBudgets(ctx, owner)
@@ -176,18 +177,19 @@ func TestBudgetsCache(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(hit, []Budget{{Category: "cached", Limit: 1}}) {
 		t.Fatalf("expected cached value, got %+v, %v", hit, err)
 	}
-	// Запись бюджета удаляет ключ, следующий список снова приходит из БД.
+	// Старый ключ остаётся до TTL. Следующее чтение использует новую версию.
 	if err := svc.SetBudget(ctx, owner, Budget{Category: "a", Limit: 100}); err != nil {
 		t.Fatal(err)
 	}
-	if exists() {
-		t.Fatal("SetBudget must delete the owner budgets key")
+	if !exists() {
+		t.Fatal("old version should expire on its own")
 	}
 	fresh, err := svc.ListBudgets(ctx, owner)
 	if err != nil || !reflect.DeepEqual(fresh, []Budget{{Category: "a", Limit: 100}, {Category: "b", Limit: 200}}) {
 		t.Fatalf("after SetBudget: %+v, %v", fresh, err)
 	}
-	// Повреждённое значение и пустой список (null) не ломают чтение.
+	key = domain.BudgetsCacheKey(owner, 2)
+	// Повреждённое значение и null читаются как отсутствие кеша.
 	for _, broken := range []string{"{broken", "null"} {
 		if err := client.Set(ctx, key, broken, cache.BudgetsTTL).Err(); err != nil {
 			t.Fatal(err)
@@ -195,6 +197,66 @@ func TestBudgetsCache(t *testing.T) {
 		got, err := svc.ListBudgets(ctx, owner)
 		if err != nil || !reflect.DeepEqual(got, fresh) {
 			t.Fatalf("fallback for %q: %+v, %v", broken, got, err)
+		}
+	}
+}
+
+func TestCacheVersionsSharedByLedgers(t *testing.T) {
+	reader, owner := resetLedger(t)
+	ctx := context.Background()
+	const day = "2041-01-21"
+	if err := reader.SetBudget(ctx, owner, Budget{Category: "food", Limit: 400}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.AddTransaction(ctx, owner, Transaction{Amount: 100, Category: "food", Date: day}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetReportSummary(ctx, owner, day, day); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ListBudgets(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	redis, err := cache.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer redis.Close()
+	reportKey := domain.ReportCacheKey(owner, 2, day, day)
+	budgetsKey := domain.BudgetsCacheKey(owner, 1)
+	if count, err := redis.Exists(ctx, reportKey, budgetsKey).Result(); err != nil || count != 2 {
+		t.Fatalf("warm cache keys=%d, err=%v", count, err)
+	}
+
+	t.Setenv("REDIS_ADDR", "127.0.0.1:0")
+	writer, ready, closeFn, err := OpenWithProbe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeFn() })
+	if err := ready(ctx); err != nil {
+		t.Fatalf("readiness without Redis: %v", err)
+	}
+	if err := writer.AddTransaction(ctx, owner, Transaction{Amount: 50, Category: "food", Date: day}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.SetBudget(ctx, owner, Budget{Category: "food", Limit: 300}); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := redis.Exists(ctx, reportKey, budgetsKey).Result(); err != nil || count != 2 {
+		t.Fatalf("previous cache keys=%d, err=%v", count, err)
+	}
+
+	for name, svc := range map[string]Service{"reader with Redis": reader, "writer without Redis": writer} {
+		report, err := svc.GetReportSummary(ctx, owner, day, day)
+		if err != nil || report.Total != 150 || len(report.Categories) != 1 ||
+			report.Categories[0].LimitPercent == nil || *report.Categories[0].LimitPercent != 50 {
+			t.Fatalf("%s: report=%+v, err=%v", name, report, err)
+		}
+		budgets, err := svc.ListBudgets(ctx, owner)
+		if err != nil || !reflect.DeepEqual(budgets, []Budget{{Category: "food", Limit: 300}}) {
+			t.Fatalf("%s: budgets=%+v, err=%v", name, budgets, err)
 		}
 	}
 }

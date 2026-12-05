@@ -51,7 +51,7 @@ func setupService(t *testing.T) (pb.LedgerServiceClient, func() error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, ledgerBinary)
-	cmd.Env = append(os.Environ(), "LEDGER_PORT=0")
+	cmd.Env = append(os.Environ(), "LEDGER_PORT=0", "LEDGER_METRICS_PORT=0")
 	logs, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -42,11 +42,11 @@ paths:
   /ready:
     get:
       tags: [health]
-      summary: Готовность Ledger, Auth, PostgreSQL и Redis
+      summary: Готовность Ledger, Auth и PostgreSQL
       security: []
       responses:
         "200":
-          description: Все зависимости доступны
+          description: PostgreSQL доступен обоим сервисам
           content:
             application/json:
               schema:
@@ -112,7 +112,7 @@ paths:
     get:
       tags: [budgets]
       summary: Бюджеты пользователя
-      description: Список кешируется в Redis под ключом `budgets:user:<id>` на 30 секунд.
+      description: Ledger кеширует список в Redis на 30 секунд под ключом с версией пользователя. При ошибке кеша читает PostgreSQL.
       responses:
         "200":
           description: Бюджеты по алфавиту категорий
@@ -288,10 +288,10 @@ paths:
       description: |
         Период включает обе даты. Категории упорядочены по имени. Для каждой
         категории с лимитом возвращаются `limit` и `limit_percent` = сумма за
-        период / текущий лимит × 100, округлённые до сотых; без лимита оба поля
-        равны `null`. Отчёт кешируется в Redis под ключом
-        `report:summary:v2:user:<id>:<from>:<to>` на 30 секунд; изменение
-        лимита сбрасывает отчёты пользователя, новые расходы видны после TTL.
+        период / текущий лимит × 100, округлённые до сотых. Без лимита оба поля
+        равны `null`. Ledger кеширует отчёт в Redis на 30 секунд под ключом
+        с версией пользователя. Версия меняется при записи расхода или лимита.
+        При ошибке кеша отчёт рассчитывается по данным PostgreSQL.
       parameters:
         - {name: from, in: query, required: true, schema: {type: string, format: date}, example: "2026-12-01"}
         - {name: to, in: query, required: true, schema: {type: string, format: date}, example: "2026-12-31"}

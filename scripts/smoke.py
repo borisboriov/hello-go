@@ -3,7 +3,8 @@
 
 Скрипт регистрирует два аккаунта, проверяет JWT, изоляцию данных, лимиты,
 отчёт с процентами, кеш Redis, JSON bulk и CSV. С --restart также проверяет
-таймаут, остановку и восстановление Ledger. Проект и порты берутся из
+таймаут, остановку и восстановление Ledger. Флаг --redis-outage проверяет
+запуск и работу без Redis. Проект и порты берутся из
 окружения Docker Compose (COMPOSE_PROJECT_NAME, .env и переменные оболочки).
 """
 import argparse
@@ -102,11 +103,49 @@ def account(suffix):
     return user["id"], login["access_token"]
 
 
+def cache_metrics():
+    port = compose("port", "ledger", "9091").split(":")[-1]
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=6) as response:
+        return json.load(response)
+
+
+def check_redis_outage(token, day, category):
+    report_path = f"/api/reports/summary?from={day}&to={day}"
+    before = cache_metrics()
+    compose("stop", "redis")
+    try:
+        request("GET", "/ready")
+        request("GET", "/api/budgets", token=token)
+        request("GET", report_path, token=token)
+        during = cache_metrics()
+        assert during["budgets_error"] > before["budgets_error"], during
+        assert during["report_error"] > before["report_error"], during
+
+        compose("restart", "ledger")
+        wait_ready()
+        assert "warning: Redis unavailable at startup" in compose("logs", "--tail", "30", "ledger")
+        request("POST", "/api/budgets", {"category": category, "limit": 500}, 201, token)
+        request("POST", "/api/transactions", {"category": category, "amount": 100, "date": day}, 201, token)
+        report = request("GET", report_path, token=token)
+        assert [row for row in report["categories"] if row["category"] == category] == [
+            {"category": category, "amount": 100, "limit": 500, "limit_percent": 20}
+        ], report
+    finally:
+        compose("up", "-d", "--wait", "redis")
+
+    assert request("GET", report_path, token=token) == report
+    hits = cache_metrics()["report_hit"]
+    assert request("GET", report_path, token=token) == report
+    assert cache_metrics()["report_hit"] == hits + 1
+    print("PASS: Ledger работает и запускается без Redis, кеш восстанавливается после запуска Redis")
+
+
 def main():
     global BASE
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("--restart", action="store_true", help="проверить таймаут, отказ и перезапуск Ledger тестового стенда")
-    restart = args.parse_args().restart
+    args.add_argument("--redis-outage", action="store_true", help="остановить Redis и перезапустить Ledger на тестовом стенде")
+    options = args.parse_args()
     config = json.loads(compose("config", "--format", "json"))
     gateway_env = config["services"]["gateway"]["environment"]
     gateway_port = gateway_env["GATEWAY_ADDR"].split(":")[-1]
@@ -142,8 +181,10 @@ def main():
     day = datetime.date(year, 6, 10).isoformat()
     older_day = datetime.date(year, 6, 1).isoformat()
     report_path = f"/api/reports/summary?from={older_day}&to={day}"
-    report_key = f"report:summary:v2:user:{alice}:{older_day}:{day}"
-    budgets_key = f"budgets:user:{alice}"
+    def versions():
+        return tuple(map(int, compose(*psql, f"SELECT report_version, budgets_version "
+                                          f"FROM ledger_cache_versions WHERE user_id={alice}").split("|")))
+
 
     # Лимит 10 000 коп., расход 3 000 → 30 %; 8 000 сверх лимита → 409 без записи.
     request("POST", "/api/budgets", {"category": category, "limit": 5000}, 201, token)
@@ -165,7 +206,10 @@ def main():
     assert rows.splitlines() == [f"2|30.50|{alice}", f"1|100.00|{alice}"], rows
 
     # Redis: miss, затем hit с тем же ключом; TTL 1–30 с, значение совпадает с HTTP.
-    compose(*redis, "DEL", report_key)
+    report_version, budgets_version = versions()
+    report_key = f"report:summary:v3:user:{alice}:rev:{report_version}:{older_day}:{day}"
+    budgets_key = f"budgets:v2:user:{alice}:rev:{budgets_version}"
+    assert compose(*redis, "EXISTS", report_key) == "0"
     # Запас на расхождение часов хоста и Docker; ключ уникален для запуска.
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     report = request("GET", report_path, token=token)
@@ -183,8 +227,8 @@ def main():
     assert 0 < budgets_ttl <= 30, budgets_ttl
     assert category in compose(*redis, "GET", budgets_key)
     request("POST", "/api/budgets", {"category": category, "limit": 12000}, 201, token)
-    assert compose(*redis, "EXISTS", budgets_key) == "0"
-    assert compose(*redis, "EXISTS", report_key) == "0"
+    assert versions() == (report_version + 1, budgets_version + 1)
+    assert compose(*redis, "EXISTS", budgets_key, report_key) == "2"
     assert [b for b in request("GET", "/api/budgets", token=token) if b["category"] == category] == [{"category": category, "limit": 12000}]
     assert request("GET", report_path, token=token)["categories"][0]["limit_percent"] == 25.42
 
@@ -232,7 +276,10 @@ def main():
     rows = compose(*psql, f"SELECT count(*), sum(amount) FROM expenses WHERE user_id={alice} AND date='{csv_day}'")
     assert rows == "2|12.00", rows
 
-    if restart:
+    metrics = cache_metrics()
+    assert metrics["report_hit"] > 0 and metrics["report_miss"] > 0, metrics
+    assert metrics["budgets_hit"] > 0 and metrics["budgets_miss"] > 0, metrics
+    if options.restart:
         # Блокировка строки бюджета держит запрос до истечения REQUEST_TIMEOUT.
         cmd = ["docker", "compose", "exec", "-T", "db", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
                "-U", db_env["POSTGRES_USER"], "-d", db_env["POSTGRES_DB"]]
@@ -256,6 +303,8 @@ def main():
         wait_ready()
         after = [tx for tx in request("GET", "/api/transactions", token=token) if tx["category"] == category]
         assert len(after) == 4 and sum(tx["amount"] for tx in after) == 3551, after
+    if options.redis_outage:
+        check_redis_outage(token, day, category + "-outage")
     print(f"PASS: JWT, HTTP → gRPC → PostgreSQL, Redis, bulk, CSV; users={alice},{bob} category={category}")
 
 

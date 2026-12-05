@@ -20,7 +20,7 @@ func Open(ctx context.Context) (Service, func() error, error) {
 	return svc, closeFn, err
 }
 
-// OpenWithProbe also exposes a live readiness check for both stores.
+// OpenWithProbe also exposes a live readiness check for PostgreSQL.
 func OpenWithProbe(ctx context.Context) (Service, func(context.Context) error, func() error, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -28,22 +28,33 @@ func OpenWithProbe(ctx context.Context) (Service, func(context.Context) error, f
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	client, err := cache.Open(ctx)
+	var reports domain.ReportCache
+	var budgets domain.BudgetCache
+	client, err := cache.Open()
 	if err != nil {
-		connection.Close()
-		return nil, nil, nil, err
+		log.Printf("Ledger: warning: Redis cache disabled: %v", err)
+	} else {
+		reports = cache.NewReports(client)
+		budgets = cache.NewBudgets(client)
+		pingCtx, cancelPing := context.WithTimeout(ctx, cache.Timeout)
+		err := client.Ping(pingCtx).Err()
+		cancelPing()
+		if err != nil {
+			log.Printf("Ledger: warning: Redis unavailable at startup: %v", err)
+		} else {
+			options := client.Options()
+			log.Printf("Ledger: connected to Redis (addr=%s db=%d)", options.Addr, options.DB)
+		}
 	}
 	store := pg.New(connection)
-	svc := service.New(domain.Repositories{Budgets: store, Expenses: store}, pg.NewTransactions(connection), store, cache.NewReports(client), cache.NewBudgets(client)).WithExport(store)
-	closeFn := sync.OnceValue(func() error { return errors.Join(client.Close(), connection.Close()) })
-	log.Println("Ledger: connected to PostgreSQL (pool: open=10 idle=5)")
-	options := client.Options()
-	log.Printf("Ledger: connected to Redis (addr=%s db=%d)", options.Addr, options.DB)
-	probe := func(ctx context.Context) error {
-		if err := connection.PingContext(ctx); err != nil {
-			return err
+	repos := domain.Repositories{Budgets: store, Expenses: store, Versions: store}
+	svc := service.New(repos, pg.NewTransactions(connection), store, reports, budgets).WithExport(store)
+	closeFn := sync.OnceValue(func() error {
+		if client != nil {
+			return errors.Join(client.Close(), connection.Close())
 		}
-		return client.Ping(ctx).Err()
-	}
-	return svc, probe, closeFn, nil
+		return connection.Close()
+	})
+	log.Println("Ledger: connected to PostgreSQL (pool: open=10 idle=5)")
+	return svc, connection.PingContext, closeFn, nil
 }

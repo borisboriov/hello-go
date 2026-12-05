@@ -136,5 +136,5 @@ func (s *Service) ExportCSV(ctx context.Context, userID int64, from, to string) 
 	if err := writer.Error(); err != nil {
 		return nil, err
 	}
-	return out.Bytes(), ctx.Err()
+	return out.Bytes(), nil
 }

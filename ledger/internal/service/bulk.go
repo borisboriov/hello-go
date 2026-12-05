@@ -63,7 +63,7 @@ func (s *Service) ImportTransactions(ctx context.Context, userID int64, transact
 					if !ok || ctx.Err() != nil {
 						return
 					}
-					_, err := s.createTransaction(ctx, userID, job.transaction)
+					_, err := s.CreateTransaction(ctx, userID, job.transaction)
 					// The collector drains until all workers finish, including on cancellation.
 					// A committed expense must be counted even if the deadline has passed.
 					results <- importResult{index: job.index, err: err}
@@ -84,9 +84,6 @@ sendJobs:
 	wg.Wait()
 	close(results)
 	failures := <-collected
-	if accepted.Load() > 0 {
-		s.invalidateReports(ctx, userID)
-	}
 	return domain.BulkImportSummary{
 		Accepted: accepted.Load(),
 		Rejected: rejected.Load(),

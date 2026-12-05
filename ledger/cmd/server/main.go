@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/borisboriov/hello-go/ledger"
 	"github.com/borisboriov/hello-go/ledger/internal/rpc"
+	"github.com/borisboriov/hello-go/ledger/internal/service"
 	pb "github.com/borisboriov/hello-go/ledger/ledger/v1"
 	"google.golang.org/grpc"
 )
@@ -33,7 +35,7 @@ func run() error {
 			return errors.New("invalid SHUTDOWN_TIMEOUT")
 		}
 	}
-	service, probe, closeFn, err := ledger.OpenWithProbe(ctx)
+	svc, probe, closeFn, err := ledger.OpenWithProbe(ctx)
 	if err != nil {
 		return err
 	}
@@ -46,8 +48,30 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer ln.Close()
+	metricsPort := os.Getenv("LEDGER_METRICS_PORT")
+	if metricsPort == "" {
+		metricsPort = "9091"
+	}
+	metricsListener, err := net.Listen("tcp", ":"+metricsPort)
+	if err != nil {
+		return err
+	}
+	defer metricsListener.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(service.CacheMetrics.String()))
+	})
+	metrics := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
+	defer metrics.Close()
+	go func() {
+		if err := metrics.Serve(metricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("Ledger metrics: %v", err)
+		}
+	}()
 	server := grpc.NewServer(grpc.UnaryInterceptor(rpc.OwnerInterceptor))
-	pb.RegisterLedgerServiceServer(server, &rpc.Server{Service: service, Probe: probe})
+	pb.RegisterLedgerServiceServer(server, &rpc.Server{Service: svc, Probe: probe})
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ln) }()
 	log.Printf("Ledger gRPC listening on %s", ln.Addr())

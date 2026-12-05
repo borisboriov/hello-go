@@ -20,6 +20,7 @@ type ExpenseRepository interface {
 type Repositories struct {
 	Budgets  BudgetRepository
 	Expenses ExpenseRepository
+	Versions CacheVersionRepository
 }
 
 // WithinTransaction передаёт репозитории одной транзакции. Найденный бюджет
@@ -41,32 +42,30 @@ type ExportRepository interface {
 	ExportTransactions(ctx context.Context, userID int64, from, to string) ([]Transaction, error)
 }
 
-// ReportCache хранит отчёты. DeletePrefix удаляет все отчёты владельца после
-// изменения лимита, потому что процент зависит от текущего лимита.
+type CacheVersionRepository interface {
+	CacheVersions(ctx context.Context, userID int64) (CacheVersions, error)
+	AdvanceCacheVersions(ctx context.Context, userID int64, budgetsChanged bool) error
+}
+
+type CacheVersions struct {
+	Report  int64
+	Budgets int64
+}
+
 type ReportCache interface {
 	Get(context.Context, string) (ReportSummary, error)
 	Set(context.Context, string, ReportSummary) error
-	DeletePrefix(context.Context, string) error
 }
 
-// BudgetCache хранит список бюджетов владельца под одним ключом. Get возвращает
-// ErrCacheMiss, если значения нет; Delete вызывается после изменения бюджета.
 type BudgetCache interface {
 	Get(context.Context, string) ([]Budget, error)
 	Set(context.Context, string, []Budget) error
-	Delete(context.Context, string) error
 }
 
-// BudgetsCacheKey — ключ списка бюджетов владельца.
-func BudgetsCacheKey(userID int64) string { return fmt.Sprintf("budgets:user:%d", userID) }
-
-// ReportCachePrefix — общий префикс отчётов владельца. Версия v2 в ключе
-// отделяет формат с лимитами от значений, записанных до его появления.
-func ReportCachePrefix(userID int64) string {
-	return fmt.Sprintf("report:summary:v2:user:%d:", userID)
+func BudgetsCacheKey(userID, version int64) string {
+	return fmt.Sprintf("budgets:v2:user:%d:rev:%d", userID, version)
 }
 
-// ReportCacheKey — ключ отчёта владельца за период.
-func ReportCacheKey(userID int64, from, to string) string {
-	return ReportCachePrefix(userID) + from + ":" + to
+func ReportCacheKey(userID, version int64, from, to string) string {
+	return fmt.Sprintf("report:summary:v3:user:%d:rev:%d:%s:%s", userID, version, from, to)
 }

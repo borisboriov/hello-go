@@ -34,10 +34,13 @@ func TestLimitPercent(t *testing.T) {
 }
 
 func TestCacheKeysIncludeOwner(t *testing.T) {
-	if BudgetsCacheKey(5) != "budgets:user:5" || ReportCacheKey(5, "2026-01-01", "2026-01-31") != "report:summary:v2:user:5:2026-01-01:2026-01-31" {
-		t.Fatal(BudgetsCacheKey(5), ReportCacheKey(5, "2026-01-01", "2026-01-31"))
+	if got := BudgetsCacheKey(5, 2); got != "budgets:v2:user:5:rev:2" {
+		t.Fatal(got)
 	}
-	if ReportCachePrefix(5) == ReportCachePrefix(50)[:len(ReportCachePrefix(5))] {
-		t.Fatal("owner prefixes must not overlap")
+	from, to := "2026-01-01", "2026-01-31"
+	report := ReportCacheKey(5, 2, from, to)
+	if report != "report:summary:v3:user:5:rev:2:2026-01-01:2026-01-31" ||
+		report == ReportCacheKey(50, 2, from, to) || report == ReportCacheKey(5, 3, from, to) {
+		t.Fatal(report)
 	}
 }

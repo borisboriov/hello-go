@@ -21,11 +21,11 @@ func (t *Transactions) WithinTransaction(ctx context.Context, fn func(domain.Rep
 	}
 	defer tx.Rollback()
 	store := &Store{db: tx}
-	if err := fn(domain.Repositories{Budgets: store, Expenses: store}); err != nil {
+	if err := fn(domain.Repositories{Budgets: store, Expenses: store, Versions: store}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit expense: %w", err)
+		return fmt.Errorf("commit transaction: %w", err)
 	}
 	return nil
 }

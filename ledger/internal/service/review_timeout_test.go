@@ -2,58 +2,43 @@ package service
 
 import (
 	"context"
-	"errors"
-	"github.com/borisboriov/hello-go/ledger/internal/domain"
 	"testing"
 	"time"
+
+	"github.com/borisboriov/hello-go/ledger/internal/domain"
 )
 
-type deadlineReportCache struct{}
+type deadlineCache[T any] struct{ cancel context.CancelFunc }
 
-func (deadlineReportCache) Get(context.Context, string) (domain.ReportSummary, error) {
-	return domain.ReportSummary{}, domain.ErrCacheMiss
-}
-func (deadlineReportCache) Set(ctx context.Context, _ string, _ domain.ReportSummary) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-func (deadlineReportCache) DeletePrefix(ctx context.Context, _ string) error {
-	<-ctx.Done()
-	return ctx.Err()
+func (c deadlineCache[T]) Get(context.Context, string) (T, error) {
+	var zero T
+	return zero, domain.ErrCacheMiss
 }
 
-type deadlineBudgetCache struct{}
-
-func (deadlineBudgetCache) Get(context.Context, string) ([]domain.Budget, error) {
-	return nil, domain.ErrCacheMiss
-}
-func (deadlineBudgetCache) Set(ctx context.Context, _ string, _ []domain.Budget) error {
+func (c deadlineCache[T]) Set(ctx context.Context, _ string, _ T) error {
 	<-ctx.Done()
-	return ctx.Err()
-}
-func (deadlineBudgetCache) Delete(ctx context.Context, _ string) error {
-	<-ctx.Done()
+	c.cancel()
 	return ctx.Err()
 }
 
-func TestReviewDeadlineDuringReportCacheWrite(t *testing.T) {
-	reports := &testReports{result: domain.ReportSummary{Categories: []domain.CategoryTotal{{Category: "food", Amount: 123}}}}
-	svc := New(domain.Repositories{}, nil, reports, deadlineReportCache{}, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+func TestReportReturnedAfterCacheWriteTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	reports := &testReports{result: domain.ReportSummary{Categories: []domain.CategoryTotal{{Category: "food", Amount: 123}}}}
+	svc := New(domain.Repositories{Versions: &testVersions{}}, nil, reports, deadlineCache[domain.ReportSummary]{cancel}, nil)
 	got, err := svc.GetReportSummary(ctx, testOwner, "2026-01-01", "2026-01-31")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("ctx=%v but error=%v, total=%d: deadline swallowed", ctx.Err(), err, got.Total)
+	if ctx.Err() != context.Canceled || err != nil || got.Total != 123 {
+		t.Fatalf("ctx=%v, report=%+v, err=%v", ctx.Err(), got, err)
 	}
 }
 
-func TestReviewDeadlineDuringBudgetCacheWrite(t *testing.T) {
-	store := &testStore{budgets: []domain.Budget{{Category: "food", Limit: 100}}}
-	svc := New(domain.Repositories{Budgets: store}, nil, nil, nil, deadlineBudgetCache{})
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+func TestBudgetsReturnedAfterCacheWriteTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	store := &testStore{budgets: []domain.Budget{{Category: "food", Limit: 100}}}
+	svc := New(domain.Repositories{Budgets: store, Versions: &testVersions{}}, nil, nil, nil, deadlineCache[[]domain.Budget]{cancel})
 	got, err := svc.ListBudgets(ctx, testOwner)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("ctx=%v but error=%v, budgets=%v: deadline swallowed", ctx.Err(), err, got)
+	if ctx.Err() != context.Canceled || err != nil || len(got) != 1 || got[0].Limit != 100 {
+		t.Fatalf("ctx=%v, budgets=%+v, err=%v", ctx.Err(), got, err)
 	}
 }

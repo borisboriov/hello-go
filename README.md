@@ -129,7 +129,8 @@ Compose читает `.env`; переменные оболочки имеют п
 | `DB_USER`, `DB_PASS`, `DB_NAME` | Пользователь, пароль и база PostgreSQL: `postgres`, `postgres`, `cashapp`. |
 | `DATABASE_URL` | DSN Ledger, Auth и миграций. В Compose хост `db:5432`, для бинаря на хосте — `localhost:5432`. |
 | `POSTGRES_PORT`, `REDIS_PORT` | Порты БД и Redis на loopback хоста, 5432 и 6379. |
-| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | Redis для Ledger: `redis:6379`, база 0, пароль не задан. |
+| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | Необязательный Redis для Ledger. По умолчанию `redis:6379`, база 0, без пароля. |
+| `LEDGER_METRICS_HOST_PORT` | Порт метрик Ledger на loopback хоста. По умолчанию 9091. |
 | `LEDGER_PORT`, `LEDGER_ADDR` | gRPC Ledger: `:50051`; Gateway обращается к `ledger:50051`. |
 | `AUTH_PORT`, `AUTH_ADDR` | gRPC Auth: `:50052`; Gateway обращается к `auth:50052`. |
 | `GATEWAY_ADDR`, `GATEWAY_PORT` | Адрес HTTP внутри контейнера, `:8080`. |
@@ -163,37 +164,33 @@ InvalidArgument → 400, Unauthenticated → 401, FailedPrecondition при пр
 
 ## Демонстрация Redis
 
-Ledger подключается к Redis официальным клиентом `github.com/redis/go-redis/v9`
-по `REDIS_ADDR`, `REDIS_DB` и необязательному `REDIS_PASSWORD`. При старте в логе:
+Ledger использует Redis как кеш отчётов и списков бюджетов на 30 секунд.
+Без Redis Ledger пишет предупреждение при старте и читает данные из PostgreSQL.
+Проверка готовности Ledger обращается только к PostgreSQL. После запуска Redis
+кеш снова используется автоматически.
 
-```text
-Ledger: connected to Redis (addr=redis:6379 db=0)
-```
-
-Ключи содержат владельца: `report:summary:v2:user:<id>:<from>:<to>` и
-`budgets:user:<id>`, TTL 30 секунд. Процедура для пользователя с `id=1` и
-токеном `$TOKEN` (см. [первый запрос](#первый-запрос-с-токеном)):
+Дважды подряд запросите отчёт за период, который ещё не запрашивали, с токеном
+`$TOKEN` (см. [первый запрос](#первый-запрос-с-токеном)).
 
 ```sh
-KEY='report:summary:v2:user:1:2026-12-01:2026-12-31'
-docker compose exec redis redis-cli -n 0 DEL "$KEY"            # период без ключа
-curl -s 'http://localhost:8080/api/reports/summary?from=2026-12-01&to=2026-12-31' -H "Authorization: Bearer $TOKEN"
-curl -s 'http://localhost:8080/api/reports/summary?from=2026-12-01&to=2026-12-31' -H "Authorization: Bearer $TOKEN"
-docker compose logs ledger | grep "$KEY"
-docker compose exec redis redis-cli -n 0 GET "$KEY"            # тот же JSON, что и в HTTP-ответе
-docker compose exec redis redis-cli -n 0 TTL "$KEY"            # 1..30
+URL='http://localhost:8080/api/reports/summary?from=2026-12-01&to=2026-12-31'
+curl -fsS "$URL" -H "Authorization: Bearer $TOKEN"
+curl -fsS "$URL" -H "Authorization: Bearer $TOKEN"
+docker compose logs ledger | grep 'report cache'
+curl -fsS http://127.0.0.1:9091/metrics
 ```
 
-```text
-report cache miss key=report:summary:v2:user:1:2026-12-01:2026-12-31
-report cache hit key=report:summary:v2:user:1:2026-12-01:2026-12-31
-```
+В логе одного ключа будут `miss`, затем `hit`. Чтобы проверить TTL, скопируйте
+этот ключ из лога и выполните `docker compose exec redis redis-cli -n 0 TTL "$KEY"`
+в течение 30 секунд. Пример ответа есть в [отчёте с тестовыми данными](docs/report-example.md).
 
-Кеш бюджетов: два `GET /api/budgets` подряд дают `budgets cache miss`, затем
-`budgets cache hit` по ключу `budgets:user:1`; `redis-cli GET budgets:user:1`
-и `TTL budgets:user:1` показывают содержимое и срок до 30 секунд. Успешный
-`POST /api/budgets` удаляет ключ бюджетов и отчёты владельца, поэтому следующий
-список сразу возвращает новый лимит, а отчёт — пересчитанный процент.
+На отдельном тестовом стенде запустите `python3 scripts/smoke.py --redis-outage`.
+Сценарий останавливает Redis, проверяет `/ready`, чтение и запись, перезапускает
+Ledger при выключенном Redis и проверяет, что после запуска Redis кеш снова даёт
+попадания. Для запуска стенда сразу без кеша используйте
+`docker compose up -d --build --wait gateway`.
+
+Как устроены версии ключей и счётчики, описано в [README Ledger](ledger/README.md#кеш-redis).
 
 ## Google Таблица
 
@@ -236,4 +233,4 @@ PostgreSQL, ключи и TTL Redis, логи miss/hit, JSON bulk и CSV. На �
 504 по таймауту, остановку Ledger (200 на `/ping`, 503 на `/ready`, 500 на
 финансовом маршруте) и восстановление после перезапуска. Для такого стенда
 задайте свой проект и порты, например
-`COMPOSE_PROJECT_NAME=cashapp-check HTTP_PORT=18080 POSTGRES_PORT=15432 REDIS_PORT=16379`.
+`COMPOSE_PROJECT_NAME=cashapp-check HTTP_PORT=18080 POSTGRES_PORT=15432 REDIS_PORT=16379 LEDGER_METRICS_HOST_PORT=19091`.
